@@ -1,0 +1,22 @@
+# Per-store replenishment constraints.
+# M5 has 10 Walmart stores. We map them onto a Thai-style network:
+#   California stores play "Bangkok": weekly review, short lead time.
+#   Texas and Wisconsin stores play "upcountry": fortnightly review, longer lead time.
+# Every value here is configurable; nothing below comes from a real retailer.
+defaults:
+  bangkok:   {review_period_days: 7,  lead_time_days: 3, review_weekday: 0}   # Monday
+  upcountry: {review_period_days: 14, lead_time_days: 7, review_weekday: 2}   # Wednesday
+# Store capacity = this many weeks of the store's average weekly sales
+# (measured before the backtest window, so no look-ahead).
+capacity_weeks_of_sales: 8
+stores:
+  CA_1: bangkok
+  CA_2: bangkok
+  CA_3: bangkok
+  CA_4: bangkok
+  TX_1: upcountry
+  TX_2: upcountry
+  TX_3: upcountry
+  WI_1: upcountry
+  WI_2: upcountry
+  WI_3: upcountry

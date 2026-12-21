@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.venv/
+data/raw/*
+!data/raw/README.md
+data/*.sqlite
+reports/
+.pytest_cache/
+*.egg-info/

@@ -1,0 +1,10 @@
+# Synthetic pack-size constraints by price tier (tertiles of each item's median price).
+# M5 has no pack or MOQ data, so these are stated as synthetic in the write-up.
+price_tiers:
+  low:  {case_pack: 12, moq_packs: 2}
+  mid:  {case_pack: 6,  moq_packs: 1}
+  high: {case_pack: 1,  moq_packs: 1}
+# Categories kept from M5 (non-grocery, closer to general merchandise).
+categories: [HOBBIES, HOUSEHOLD]
+# Only load sales from this date on, to keep the database small.
+start_date: "2014-01-01"
