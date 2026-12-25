@@ -137,3 +137,12 @@ def load_store_matrix(con: sqlite3.Connection, store_id: str) -> pd.DataFrame:
         con, params=(store_id,), parse_dates=["date"],
     )
     return df.pivot(index="date", columns="item_id", values="units").sort_index().fillna(0)
+
+
+def load_listed_matrix(con: sqlite3.Connection, store_id: str) -> pd.DataFrame:
+    """Date x item matrix, True where the item had a shelf price that week."""
+    df = pd.read_sql_query(
+        "SELECT date, item_id, price IS NOT NULL AS listed FROM sales_daily WHERE store_id = ?",
+        con, params=(store_id,), parse_dates=["date"],
+    )
+    return df.pivot(index="date", columns="item_id", values="listed").sort_index() == 1

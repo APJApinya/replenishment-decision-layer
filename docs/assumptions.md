@@ -24,6 +24,15 @@ the results.
   its own stock-outs censor its history, as in a real store.
 - Each policy starts the window holding its own target stock.
 
+**Engine (week 2)**
+- A day that ends with no stock counts as a possible stock-out; demand that day
+  is at least what sold. Stock-outs before the backtest window are unknown.
+- An item is in a store's range from the first week it has a shelf price there.
+- Being one unit short costs nine times as much as one unit left over (service
+  level 0.90), the same for every item. M5 has no margins to refine this.
+- At least one unit of every item that still sells is kept on display.
+- New items sell 0.66 of what similar established items sell at first.
+
 **Known limitations**
 - M5 sales are themselves censored by Walmart's real stock-outs, so "true
   demand" is understated on days Walmart ran out. This affects all policies

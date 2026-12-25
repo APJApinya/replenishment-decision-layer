@@ -3,7 +3,7 @@ name = "rdl"
 version = "0.1.0"
 description = "Replenishment decision layer: constraint-aware store replenishment on public M5 data"
 requires-python = ">=3.10"
-dependencies = ["pandas>=2.0", "numpy>=1.24", "pyyaml>=6.0"]
+dependencies = ["pandas>=2.0", "numpy>=1.24", "pyyaml>=6.0", "scipy>=1.10"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
