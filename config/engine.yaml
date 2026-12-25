@@ -1,0 +1,11 @@
+# Allocation engine settings. service_level was chosen on Aug to Dec 2015,
+# before the backtest window (see docs/week2_results.md).
+service_level: 0.90        # cost of being one unit short / (short + one unit over)
+display_minimum: 1         # keep at least this many units of any item that still sells
+display_min_rate: 0.02     # units per day below which the display minimum is dropped
+correct_stockouts: true
+cold_start_days: 56        # items on sale for fewer days than this lean on similar items
+similar_items: 50          # how many similar items a new item borrows from
+launch_factor: 0.66        # new items sell this share of similar established items at first
+                           # (both set on launches before Aug 2014, checked on later ones)
+capacity_rule: best_first  # or "proportional": cut every line by the same share
