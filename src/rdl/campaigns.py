@@ -6,7 +6,10 @@ doubled. It is strongest in the first week and fades after that.
 from __future__ import annotations
 
 import csv
+import io
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -49,16 +52,49 @@ def _number(x: pd.Series) -> pd.Series:
     return value.where(~text.str.endswith("%").fillna(False), value / 100)
 
 
+def parse_date(text) -> pd.Timestamp:
+    """YYYY-MM-DD, or day first as Excel saves it (1/3/27 is 1 March 2027).
+
+    Never falls back to month first: a date that can't be day first is an error,
+    because swapping day and month would move a campaign without anyone noticing.
+    """
+    text = "" if pd.isna(text) else str(text).strip()
+    for pattern in ("%Y-%m-%d", "%d/%m/%Y", "%d/%m/%y"):
+        try:
+            date = pd.Timestamp(datetime.strptime(text, pattern))
+        except ValueError:
+            continue
+        if 2015 <= date.year <= 2045:
+            return date
+    raise ValueError(f"can't read the date '{text}': use YYYY-MM-DD or day/month/year, "
+                     "such as 2027-03-01 or 1/3/2027")
+
+
+def read_text(path) -> io.StringIO:
+    """A CSV as text. Excel saves Thai as UTF-8 or as the older Windows encoding."""
+    data = Path(path).read_bytes()
+    try:
+        return io.StringIO(data.decode("utf-8-sig"), newline="")
+    except UnicodeDecodeError:
+        return io.StringIO(data.decode("cp874"), newline="")
+
+
 def _read_tab(path, first_column: str) -> pd.DataFrame:
     """Read an exported tab. The header is the row that starts with first_column."""
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        rows = [[cell.strip() for cell in row] for row in csv.reader(f)]
+    rows = [[cell.strip() for cell in row] for row in csv.reader(read_text(path))]
     at = next((i for i, r in enumerate(rows) if r and r[0] == first_column), None)
     if at is None:
         raise ValueError(f"{path}: no header row starting with '{first_column}'")
     width = len(rows[at])
     body = [(r + [""] * width)[:width] for r in rows[at + 1:] if r and r[0]]
     return pd.DataFrame(body, columns=rows[at], dtype="string")
+
+
+def _campaign_date(campaign_id, text) -> pd.Timestamp:
+    try:
+        return parse_date(text)
+    except ValueError as e:
+        raise ValueError(f"campaign {campaign_id}: {e}") from None
 
 
 def read_campaign_sheet(campaigns_csv, results_csv) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -69,7 +105,7 @@ def read_campaign_sheet(campaigns_csv, results_csv) -> tuple[pd.DataFrame, pd.Da
         c[col] = _number(c[col])
     c["discount"] = c["discount"].fillna(0)
     for col in ("start", "end"):
-        c[col] = pd.to_datetime(c[col], format="%Y-%m-%d")
+        c[col] = pd.to_datetime([_campaign_date(i, d) for i, d in zip(c["campaign_id"], c[col])])
     c["days"] = (c["end"] - c["start"]).dt.days + 1
     c["month"] = c["start"].dt.month
     if c["campaign_id"].duplicated().any():
@@ -78,12 +114,11 @@ def read_campaign_sheet(campaigns_csv, results_csv) -> tuple[pd.DataFrame, pd.Da
     if len(bad):
         raise ValueError(f"campaign sheet: check the dates of {', '.join(bad)} "
                          f"(end after start, at most {MAX_WEEKS} weeks)")
-    # The sheet works out each week's impact with its own fade setting, so use what
-    # it shows. Where it shows nothing, any number typed for that week still counts.
-    weeks = range(2, MAX_WEEKS + 1)
-    own = np.array([_number(tab[f"Own week {n}"]) for n in weeks])
-    shown = np.array([_number(tab[f"Impact week {n}"]) for n in weeks])
-    c["own"] = np.where(np.isnan(shown), own, shown).T.tolist()
+    # Weeks and Impact week 1 to 8 are formulas in the sheet but frozen numbers in a
+    # CSV, so they are never read: they would override what was typed since.
+    own = [_number(tab[f"Own week {n}"]) for n in range(2, MAX_WEEKS + 1)]
+    c["own"] = np.array(own).T.tolist()
+    c["fade"] = _number(tab["Extra sales kept"]) if "Extra sales kept" in tab else np.nan
 
     r = _read_tab(results_csv, "Campaign ID").rename(columns={"Campaign ID": "campaign_id"})
     others = _number(r["Change in other items"]).fillna(0)

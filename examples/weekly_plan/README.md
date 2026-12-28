@@ -16,8 +16,13 @@ rdl budget --total 8000 --weeks examples/weekly_plan/budget.csv
   `buffer_override` empty to use the plan history. `warehouse_units` is the total
   for that color and is repeated on every store's row.
 - `campaigns.csv` and `results.csv`: the *Campaigns* and *Results* tabs of the campaign
-  sheet, downloaded as CSV. Dates are YYYY-MM-DD. `Week 1 impact` is a multiple of
+  sheet, downloaded as CSV. Dates are YYYY-MM-DD
+  or day first, as Excel saves them (1/3/27 is 1 March 2027). `rdl plan` prints the
+  dates it read. Month-first dates are not supported. `Week 1 impact` is a multiple of
   sales before the campaign: 2 doubles sales, 1.5 is +50%. Leave it empty to use similar
-  past campaigns. The engine works out the actual impact from the sales in `results.csv`.
+  past campaigns. `Own week 2` to `8` replace the
+  automatic fade for that week. The sheet's calculated columns (Weeks, Impact week,
+  Actual week) are left out here because the engine works them out itself, and
+  ignores them in a download.
 - `plan_history.csv`: past weekly plans and actual sales, for the buffer.
 - `budget.csv`: last year's weekly sales, and the weeks with campaigns in either year.

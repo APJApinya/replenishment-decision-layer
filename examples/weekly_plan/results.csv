@@ -1,7 +1,7 @@
-Campaign ID,Name,Weekly sales before,Change in other items,Sales week 1,Sales week 2,Sales week 3,Sales week 4,Sales week 5,Sales week 6,Sales week 7,Sales week 8,Ran out of stock,Actual week 1,Actual week 2,Actual week 3,Actual week 4,Actual week 5,Actual week 6,Actual week 7,Actual week 8
-P01,KOL tee spring,100,0%,210,,,,,,,,No,2.10,,,,,,,
-P02,KOL jeans,80,5%,143,,,,,,,,No,1.70,,,,,,,
-P03,Mid-year denim,120,0%,216,,,,,,,,No,1.80,,,,,,,
-P04,11.11 denim,120,10%,277,,,,,,,,No,2.10,,,,,,,
-P05,Tee week,100,0%,190,,,,,,,,No,1.90,,,,,,,
-P06,Denim days,120,0%,168,,,,,,,,Yes,1.40,,,,,,,
+Campaign ID,Name,Weekly sales before,Change in other items,Sales week 1,Sales week 2,Sales week 3,Sales week 4,Sales week 5,Sales week 6,Sales week 7,Sales week 8,Ran out of stock
+P01,KOL tee spring,100,0%,210,,,,,,,,No
+P02,KOL jeans,80,5%,143,,,,,,,,No
+P03,Mid-year denim,120,0%,216,,,,,,,,No
+P04,11.11 denim,120,10%,277,,,,,,,,No
+P05,Tee week,100,0%,190,,,,,,,,No
+P06,Denim days,120,0%,168,,,,,,,,Yes

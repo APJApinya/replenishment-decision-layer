@@ -19,7 +19,7 @@ import pandas as pd
 
 from .backtest import evaluate_forecasts, run_backtest
 from .budget import growth, split_budget
-from .campaigns import read_campaign_sheet
+from .campaigns import parse_date, read_campaign_sheet, read_text
 from .data import build_database
 from .engine import AllocationEngine
 from .experiments import evaluate_engine
@@ -72,7 +72,7 @@ def main(argv=None) -> None:
 
     pw = sub.add_parser("plan", help="Weekly plan, target stock and order from a planner's CSVs")
     pw.add_argument("--inputs", type=Path, required=True)
-    pw.add_argument("--week", required=True, help="First day of the week to plan, YYYY-MM-DD")
+    pw.add_argument("--week", required=True, help="First day of the week to plan, such as 2027-03-01")
     pw.add_argument("--out", type=Path, default=Path("reports"))
 
     pb = sub.add_parser("budget", help="Split a total budget into weekly targets")
@@ -96,15 +96,20 @@ def main(argv=None) -> None:
 
     a.out.mkdir(parents=True, exist_ok=True)
     if a.cmd == "plan":
-        read = lambda name: pd.read_csv(a.inputs / f"{name}.csv")
+        read = lambda name: pd.read_csv(read_text(a.inputs / f"{name}.csv")).dropna(how="all")
         campaigns, log = read_campaign_sheet(a.inputs / "campaigns.csv", a.inputs / "results.csv")
         df = plan_lines(read("lines"), campaigns, log, read("plan_history"), a.week)
         df.to_csv(a.out / "weekly_plan.csv", index=False)
+        # Spell out the dates, so a swapped day and month is easy to spot.
+        day = lambda d: f"{d.day} {d:%b %Y}"
+        print(f"Week starting {day(parse_date(a.week))}. Campaign dates as read:")
+        for c in campaigns[campaigns["campaign_id"].isin(df["campaign_id"])].to_dict("records"):
+            print(f"  {c['campaign_id']}: {day(c['start'])} to {day(c['end'])}")
         for r in df.to_dict("records"):
             print(f"{r['store']}, {r['style']}, {r['color']}: {r['reason']}")
         return
     if a.cmd == "budget":
-        df = pd.read_csv(a.weeks)
+        df = pd.read_csv(read_text(a.weeks)).dropna(how="all")
         df["target"] = split_budget(a.total, df["last_year_units"], df["last_year_uplift"],
                                     df["this_year_uplift"]).round()
         # Campaigns are a separate step in the plan, so growth leaves them out.

@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .campaigns import estimate_uplift, impact_in_week, weekly_impacts
+from .campaigns import estimate_uplift, impact_in_week, parse_date, weekly_impacts
 from .config import load_yaml
 from .demand import DemandDistribution
 from .facing import facing_for_week, whole_units
@@ -99,7 +99,7 @@ def plan_lines(lines: pd.DataFrame, campaigns: pd.DataFrame, log: pd.DataFrame,
                history: pd.DataFrame, week, settings: dict | None = None) -> pd.DataFrame:
     """Plan the week starting on `week` from a planner's tables (examples/weekly_plan/)."""
     cfg = settings or load_yaml("plan.yaml")
-    week = pd.Timestamp(week)
+    week = parse_date(week)
     out = lines.copy()
     unknown = set(out["campaign_id"].dropna()) - set(campaigns["campaign_id"])
     if unknown:
@@ -109,7 +109,8 @@ def plan_lines(lines: pd.DataFrame, campaigns: pd.DataFrame, log: pd.DataFrame,
         k = c["campaign_id"]
         # A campaign can't be its own evidence.
         e = estimate_uplift(c, log[log["campaign_id"] != k], cfg["campaigns"])
-        impacts = weekly_impacts(e.uplift, -(-c["days"] // 7), cfg["campaigns"]["fade"],
+        fade = cfg["campaigns"]["fade"] if pd.isna(c["fade"]) else c["fade"]
+        impacts = weekly_impacts(e.uplift, -(-c["days"] // 7), fade,
                                  [np.nan] + c["own"])
         now[k] = impact_in_week(c["start"], c["end"], impacts, week)
         before[k] = impact_in_week(c["start"], c["end"], impacts, week - pd.Timedelta(days=7))

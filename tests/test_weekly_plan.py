@@ -5,8 +5,8 @@ import pandas as pd
 import pytest
 
 from rdl.budget import growth, split_budget
-from rdl.campaigns import (estimate_uplift, impact_in_week, measure_uplift, read_campaign_sheet,
-                           weekly_impacts)
+from rdl.campaigns import (estimate_uplift, impact_in_week, measure_uplift, parse_date,
+                           read_campaign_sheet, weekly_impacts)
 from rdl.cli import main
 from rdl.facing import facing_for_week, split_facing
 from rdl.fashion import FULL, make_season, run_season
@@ -222,9 +222,47 @@ def test_campaign_sheet_errors_are_named(tmp_path):
     assert len(c) == 10 and log.loc[log["campaign_id"] == "P01", "uplift"].iloc[0] == pytest.approx(2.1)
 
 
-def test_the_sheets_own_fade_setting_is_used(tmp_path):
+def _sheet(tmp_path, row, extra=""):
     f = tmp_path / "c.csv"
-    row = "C1,x,KOL,tops,10%,2027-03-01,2027-03-14,2.0,,,,,,,,2,2.0,1.8,,,,,,"
-    f.write_text((EXAMPLE / "campaigns.csv").read_text().splitlines()[0] + "\n" + row + "\n")
-    c, _ = read_campaign_sheet(f, EXAMPLE / "results.csv")
-    assert c["own"][0][0] == 1.8
+    header = (EXAMPLE / "campaigns.csv").read_text().splitlines()[0]
+    f.write_text(header + extra + "\n" + row + "\n")
+    return read_campaign_sheet(f, EXAMPLE / "results.csv")[0].iloc[0]
+
+
+def test_calculated_columns_never_override_what_was_typed(tmp_path):
+    # Own week 2 was changed to 7 in Excel; Impact week 2 still shows the old 5.
+    c = _sheet(tmp_path, "C1,x,KOL,tops,10%,1/3/27,14/3/27,10,7,,,,,,,2,10,5,30%",
+               ",Weeks,Impact week 1,Impact week 2,Extra sales kept")
+    assert c["own"][0] == 7
+    assert c["fade"] == pytest.approx(0.3)       # the sheet's own setting does carry over
+
+
+def test_excel_dates_are_day_first(tmp_path):
+    for text in ("2027-03-01", "1/3/27", "01/03/2027"):
+        assert parse_date(text) == pd.Timestamp("2027-03-01")
+    for text in ("3/21/27", "1/3/2570", "", "March 1"):     # month first, Buddhist year
+        with pytest.raises(ValueError, match="can't read the date"):
+            parse_date(text)
+    with pytest.raises(ValueError, match="campaign C1.*3/21/27"):
+        _sheet(tmp_path, "C1,x,KOL,tops,10%,3/1/27,3/21/27,10,,,,,,,")
+
+
+def test_files_resaved_by_excel_give_the_same_plan(tmp_path):
+    """Day-first dates, blank rows at the end, CRLF and a Thai name in Windows encoding."""
+    d = tmp_path / "in"
+    d.mkdir()
+    for f in EXAMPLE.glob("*.csv"):
+        rows = [r.split(",") for r in f.read_text().splitlines()]
+        if f.stem == "campaigns":
+            rows[1][1] = "แคมเปญ"
+            for r in rows[1:]:
+                for k in (5, 6):
+                    t = pd.Timestamp(r[k])
+                    r[k] = f"{t.day}/{t.month}/{t:%y}"
+        rows += [[""] * len(rows[0])] * 2
+        (d / f.name).write_bytes("\r\n".join(",".join(r) for r in rows).encode("cp874"))
+    plans = []
+    for folder, week in ((EXAMPLE, WEEK), (d, "1/3/27")):
+        main(["plan", "--inputs", str(folder), "--week", week, "--out", str(tmp_path)])
+        plans.append(pd.read_csv(tmp_path / "weekly_plan.csv"))
+    pd.testing.assert_frame_equal(*plans, check_dtype=False)
