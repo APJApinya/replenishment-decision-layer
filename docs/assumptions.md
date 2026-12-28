@@ -33,6 +33,13 @@ the results.
 - At least one unit of every item that still sells is kept on display.
 - New items sell 0.66 of what similar established items sell at first.
 
+**Weekly plan (week 3)**
+- Campaigns, colors, sizes, facing and warehouse stock are **simulated** in
+  `src/rdl/fashion.py`, with invented campaign effects. M5 has none of them.
+- Every number in `examples/weekly_plan/` is invented.
+- Margin and leftover costs behind the 90% and 75% levels are examples.
+- On M5 the plan keeps one unit of facing per item on top of the forecast.
+
 **Known limitations**
 - M5 sales are themselves censored by Walmart's real stock-outs, so "true
   demand" is understated on days Walmart ran out. This affects all policies

@@ -1,7 +1,7 @@
 """Load the M5 dataset into SQLite.
 
 Tables (see docs/data_model.md):
-  stores, items, sales_daily, recommendations
+  stores, items, sales_daily, events, recommendations
 """
 from __future__ import annotations
 
@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS sales_daily (
     units INTEGER NOT NULL,
     price REAL,
     PRIMARY KEY (store_id, item_id, date)
+);
+CREATE TABLE IF NOT EXISTS events (
+    date TEXT NOT NULL,
+    event TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS recommendations (
     run_id TEXT NOT NULL,
@@ -78,6 +82,15 @@ def read_m5(raw_dir: Path, categories: list[str], start_date: str):
 
     items = _build_items(sales, prices, cal)
     return long[["store_id", "item_id", "date", "units", "price"]], items
+
+
+def read_events(raw_dir: Path) -> pd.DataFrame:
+    """Holidays and events from the M5 calendar, one row per date and event."""
+    cal = pd.read_csv(raw_dir / "calendar.csv")
+    names = [c for c in ("event_name_1", "event_name_2") if c in cal.columns]
+    parts = [cal[["date", c]].set_axis(["date", "event"], axis=1) for c in names]
+    empty = pd.DataFrame(columns=["date", "event"])
+    return pd.concat(parts).dropna() if parts else empty
 
 
 def _build_items(sales: pd.DataFrame, prices: pd.DataFrame, cal: pd.DataFrame) -> pd.DataFrame:
@@ -124,6 +137,8 @@ def build_database(raw_dir: Path, db_path: Path, backtest_start: str) -> None:
         con.execute("DELETE FROM stores")
         con.execute("DELETE FROM items")
         con.execute("DELETE FROM sales_daily")
+        con.execute("DELETE FROM events")
+        read_events(raw_dir).to_sql("events", con, if_exists="append", index=False)
         store_rows.to_sql("stores", con, if_exists="append", index=False)
         items.to_sql("items", con, if_exists="append", index=False)
         out = long.assign(date=long["date"].dt.strftime("%Y-%m-%d"))
@@ -146,3 +161,14 @@ def load_listed_matrix(con: sqlite3.Connection, store_id: str) -> pd.DataFrame:
         con, params=(store_id,), parse_dates=["date"],
     )
     return df.pivot(index="date", columns="item_id", values="listed").sort_index() == 1
+
+
+def load_chain_sales(con: sqlite3.Connection) -> pd.Series:
+    """Daily units over all stores and items."""
+    df = pd.read_sql_query("SELECT date, SUM(units) AS units FROM sales_daily GROUP BY date",
+                           con, parse_dates=["date"])
+    return df.set_index("date")["units"].astype(float).sort_index()
+
+
+def load_events(con: sqlite3.Connection) -> pd.DataFrame:
+    return pd.read_sql_query("SELECT date, event FROM events", con, parse_dates=["date"])

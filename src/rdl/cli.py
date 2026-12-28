@@ -5,6 +5,9 @@
   rdl backtest  --db data/rdl.sqlite --weeks 2 3 4 --engine
   rdl evaluate  --db data/rdl.sqlite          (all week 2 tests)
   rdl recommend --db data/rdl.sqlite --date 2016-05-16
+  rdl plan      --inputs examples/weekly_plan (this week's plan and order per store and color)
+  rdl budget    --total 8000 --weeks examples/weekly_plan/budget.csv
+  rdl evaluate-plan --db data/rdl.sqlite      (weekly plan tests, M5 and simulated season)
 """
 from __future__ import annotations
 
@@ -15,13 +18,16 @@ from pathlib import Path
 import pandas as pd
 
 from .backtest import evaluate_forecasts, run_backtest
+from .budget import growth, split_budget
 from .data import build_database
 from .engine import AllocationEngine
 from .experiments import evaluate_engine
 from .forecast import FORECASTERS
 from .metrics import roll_up
+from .plan_experiments import evaluate_plan
 from .policies import CoverWeeksPolicy
 from .recommend import recommend
+from .weekly_plan import plan_lines
 
 # M5's evaluation file ends on 2016-05-22. The backtest uses the last 20 weeks.
 DEFAULT_START = "2016-01-04"
@@ -63,6 +69,23 @@ def main(argv=None) -> None:
     pr.add_argument("--start", default=DEFAULT_START)
     pr.add_argument("--out", type=Path, default=Path("reports"))
 
+    pw = sub.add_parser("plan", help="Weekly plan, target stock and order from a planner's CSVs")
+    pw.add_argument("--inputs", type=Path, required=True)
+    pw.add_argument("--out", type=Path, default=Path("reports"))
+
+    pb = sub.add_parser("budget", help="Split a total budget into weekly targets")
+    pb.add_argument("--total", type=float, required=True)
+    pb.add_argument("--weeks", type=Path, required=True)
+    pb.add_argument("--out", type=Path, default=Path("reports"))
+
+    pv = sub.add_parser("evaluate-plan", help="Test the weekly plan and write reports/")
+    pv.add_argument("--db", type=Path, default=Path("data/rdl.sqlite"))
+    pv.add_argument("--start", default=DEFAULT_START)
+    pv.add_argument("--end", default=DEFAULT_END)
+    pv.add_argument("--out", type=Path, default=Path("reports"))
+    pv.add_argument("--jobs", type=int, default=None)
+    pv.add_argument("--seeds", type=int, default=20, help="Simulated seasons to average")
+
     a = p.parse_args(argv)
     if a.cmd == "load":
         build_database(a.raw, a.db, a.backtest_start)
@@ -70,6 +93,27 @@ def main(argv=None) -> None:
         return
 
     a.out.mkdir(parents=True, exist_ok=True)
+    if a.cmd == "plan":
+        read = lambda name: pd.read_csv(a.inputs / f"{name}.csv")
+        df = plan_lines(read("lines"), read("campaigns"), read("campaign_log"), read("plan_history"))
+        df.to_csv(a.out / "weekly_plan.csv", index=False)
+        for r in df.to_dict("records"):
+            print(f"{r['store']}, {r['style']}, {r['color']}: {r['reason']}")
+        return
+    if a.cmd == "budget":
+        df = pd.read_csv(a.weeks)
+        df["target"] = split_budget(a.total, df["last_year_units"], df["last_year_uplift"],
+                                    df["this_year_uplift"]).round()
+        # Campaigns are a separate step in the plan, so growth leaves them out.
+        df["growth_without_campaigns"] = growth(df["last_year_units"] / df["last_year_uplift"]) - 1
+        df.to_csv(a.out / "weekly_targets.csv", index=False)
+        print(df.round(3).to_string(index=False))
+        return
+    if a.cmd == "evaluate-plan":
+        for name, table in evaluate_plan(a.db, a.start, a.end, a.jobs, a.seeds).items():
+            table.to_csv(a.out / f"week3_{name}.csv", index=False)
+            print(f"\n== {name}\n{table.round(4).to_string(index=False)}")
+        return
     if a.cmd == "evaluate":
         for name, table in evaluate_engine(a.db, a.start, a.end, a.jobs).items():
             table.to_csv(a.out / f"week2_{name}.csv", index=False)

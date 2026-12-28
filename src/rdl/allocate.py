@@ -89,7 +89,7 @@ def fit_to_room(demand, position, wanted, case_pack, moq, room, service_level) -
     line, step = np.concatenate(lines), np.concatenate(steps)
     size, start = np.concatenate(sizes), np.concatenate(starts)
 
-    d = DemandDistribution(demand.mean[line], demand.var[line])
+    d = demand.take(line)
     gain = (_cost(d, start, service_level) - _cost(d, start + size, service_level)) / size
     closed = np.zeros(len(wanted), dtype=bool)
     for j in np.lexsort((step, line, -np.round(gain, 12))):

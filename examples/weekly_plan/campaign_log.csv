@@ -1,0 +1,9 @@
+campaign_id,type,category,discount,month,days,uplift,ran_out
+P01,KOL,tops,0.1,3,7,2.1,0
+P02,KOL,bottoms,0,9,7,1.7,0
+P03,price promotion,bottoms,0.2,7,7,1.8,0
+P04,price promotion,bottoms,0.3,11,4,2.1,0
+P05,price promotion,tops,0.2,6,7,1.9,0
+P06,price promotion,bottoms,0.2,5,7,1.4,1
+P07,member day,tops,0.1,12,3,1.6,0
+P08,member day,bottoms,0.2,6,3,1.7,0

@@ -1,0 +1,3 @@
+campaign_id,type,category,discount,month,days,planned_uplift
+C1,KOL,tops,0.1,6,7,2.0
+C2,price promotion,bottoms,0.2,6,7,

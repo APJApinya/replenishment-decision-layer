@@ -1,0 +1,33 @@
+# Settings for the weekly sales plan (docs/weekly_plan.md).
+
+# How many recent weeks make the base sales. Last week alone is what planners
+# start from, but four weeks predicted better on M5 (docs/week3_results.md).
+base_weeks: 4
+
+# Holidays that move: compare with the same days around the holiday last year.
+# Name: [days before, days after]. For Thailand, list Songkran, Chinese New Year, etc.
+moving_holidays:
+  Easter: [7, 1]
+  Thanksgiving: [4, 3]
+  Christmas: [14, 6]
+
+# The buffer covers this share of similar past weeks. Each level follows from
+# margin / (margin + loss on a leftover unit). These two costs are examples,
+# not real figures: replace them with your own.
+service:
+  core:     {margin: 0.45, leftover_loss: 0.05}   # carries over, so covers 90%
+  seasonal: {margin: 0.45, leftover_loss: 0.15}   # ends in markdown, so covers 75%
+min_similar_weeks: 30      # below this, use a formula instead of the plan history
+fallback_spread: 2.0       # variance / mean of weekly sales used by that formula
+
+# Sales missed because sizes were gone are added back, up to this multiple.
+max_inventory_factor: 2.0
+
+facing:
+  full_cover_weeks: 4      # warehouse stock (weeks of plan) that supports full facing
+
+campaigns:
+  max_matches: 5
+  min_similarity: 0.5
+  # How much each trait counts when looking for similar past campaigns.
+  weights: {type: 0.4, category: 0.2, discount: 0.25, month: 0.1, days: 0.05}

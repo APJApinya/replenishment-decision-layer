@@ -19,6 +19,11 @@ against 6.2%) with 28% less stock. Against a planner who already sets cover by
 store type, it holds the same stock and loses 6.1% instead of 7.6%. See
 [week 2 results](docs/week2_results.md).
 
+**The weekly plan** puts a store planner's own method at the center: last week's
+sales x weekly target x campaign, plus buffer and facing, by color and size. See
+[how it works](docs/weekly_plan.md) and [what it is worth](docs/week3_results.md),
+including where it does not beat the week 2 engine.
+
 ## Data
 
 Public data only: the [M5 Forecasting](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data)
@@ -38,6 +43,8 @@ rdl forecast    # WAPE of the baseline forecasts
 rdl backtest --weeks 2 3 4 --engine   # cover rules and the engine, writes reports/
 rdl evaluate    # every week 2 test (about 80 seconds on 4 cores)
 rdl recommend --date 2016-05-16   # order proposals, saved for review
+rdl plan --inputs examples/weekly_plan   # plan a week from a planner's own CSVs, no M5 needed
+rdl evaluate-plan   # weekly plan tests (about a minute on 4 cores)
 pytest
 ```
 
@@ -59,6 +66,14 @@ pytest
 | `src/rdl/allocate.py` | Order quantity under pack, MOQ and capacity |
 | `src/rdl/recommend.py` | Order proposals for one review |
 | `src/rdl/experiments.py` | The tests behind the results |
+| `config/plan.yaml` | Weekly plan settings: base weeks, buffer costs, facing, similarity |
+| `src/rdl/weekly_plan.py` | The plan, buffer from past misses, target stock and reason |
+| `src/rdl/budget.py`, `seasonality.py` | Budget into weekly targets, with moving holidays |
+| `src/rdl/campaigns.py` | Campaign log and similar past campaigns |
+| `src/rdl/facing.py`, `sizes.py` | Facing by week and color, sales by size |
+| `src/rdl/plan_engine.py` | The weekly plan as a policy in the M5 backtest |
+| `src/rdl/fashion.py` | **Simulated** fashion season with campaigns, colors and sizes |
+| `src/rdl/plan_experiments.py` | The weekly plan tests |
 | `src/rdl/simulate.py` | Day-by-day stock simulation per store |
 | `src/rdl/metrics.py` | Lost sales, sell-through, overstock |
 | `docs/` | Data model and assumptions for the case write-up |
@@ -68,5 +83,5 @@ pytest
 - **Week 1**: data, constraints, baseline forecasts, simulator, cover-X-weeks backtest.
 - **Week 2**: allocation engine with stock-out correction, cold start, and order
   quantities under review cycle, lead time, pack, MOQ and capacity.
-- **Week 3**: one-line reasons, planner accept or edit, weekly exception summary,
+- **Week 3**: weekly plan built on a planner's method, one-line reasons, planner accept or edit, weekly exception summary,
   demo, 2-page case write-up.
