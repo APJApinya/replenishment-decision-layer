@@ -50,46 +50,52 @@ the planner enters.
 
 ## On a simulated fashion season
 
-20 invented seasons of 24 weeks: 6 stores, 18 style-colors, 5 sizes, 5 campaigns, a
-finite warehouse. The planner sees a log of 24 past campaigns but never the true
-effects. **These numbers show the parts work together. They are not evidence about a
-real retailer**, since the campaign effects were invented too.
+20 invented seasons of 24 weeks: 6 stores, 18 style-colors, 5 sizes, a finite
+warehouse and 4 campaigns, each 1 or 4 weeks long, from about x1.1 to more than x7. The
+planner sees 24 past campaigns but never the true effects, nor how fast each one really
+fades (30% to 70% of the extra sales kept each week, against the 50% assumed). **These
+numbers show the parts work together. They are not evidence about a real retailer**,
+since the campaign effects were invented too.
 
-| Plan | Lost sales | Lost in campaign weeks | Avg store stock |
-|---|---|---|---|
-| **Full weekly plan** | **1.9%** | **3.1%** | **2,306** |
-| Without the campaign plan | 2.9% | 10.5% | 2,347 |
-| Without weekly targets | 1.7% | 2.5% | 2,481 |
-| Without adding back missing sizes | 1.9% | 3.1% | 2,296 |
-| Facing fixed at launch level | 1.9% | 3.0% | 2,339 |
-| Last week only as base | 2.1% | 3.8% | 2,452 |
-| Rule: cover 2 weeks | 5.6% | 15.5% | 1,899 |
-| Rule: cover 3 weeks | 1.8% | 4.2% | 3,847 |
+| Plan | Lost sales | Lost in campaign weeks | Avg store stock | Plan error |
+|---|---|---|---|---|
+| **Full weekly plan** | **2.6%** | **4.1%** | **2,422** | **29%** |
+| Without the campaign plan | 9.8% | 23.8% | 2,631 | 45% |
+| Campaign effect never fades | 2.4% | 3.3% | 2,796 | 40% |
+| Campaign weeks kept in the base | 2.6% | 4.0% | 2,440 | 29% |
+| Without weekly targets | 2.3% | 3.3% | 2,687 | 33% |
+| Without adding back missing sizes | 2.6% | 4.2% | 2,412 | 29% |
+| Facing fixed at launch level | 2.6% | 4.0% | 2,460 | 29% |
+| Last week only as base | 3.0% | 5.1% | 2,589 | 35% |
+| Rule: cover 2 weeks | 13.2% | 28.7% | 2,032 | 39% |
+| Rule: cover 3 weeks | 7.0% | 16.2% | 4,383 | 45% |
 
 - **The campaign plan matters most**: without it, lost sales in campaign weeks go
-  from 3.1% to 10.5%.
-- **Same service, less stock**: 40% less store stock than "cover 3 weeks", for about
-  the same lost sales.
-- **Weekly targets** mainly save stock as the season winds down.
-- **Changing facing** leaves 7% less stock in stores at the end (1,717 against 1,840
-  units) for the same lost sales.
-- **Adding back missing sizes** made no difference, because sizes rarely ran out. The
+  from 4.1% to 23.8%.
+- **Fading makes the plan more accurate** (29% error against 40%) and holds 13% less
+  stock. Planning the first week's effect throughout loses slightly fewer sales,
+  because it sends more stock.
+- **Using sales from before the campaign** scores the same as dividing the impact out of
+  campaign weeks. It is the default because a planner can check it.
+- **Against "cover 3 weeks"**: fewer lost sales with 45% less store stock.
+- **Changing facing** leaves 5% less stock in stores at the end (1,787 against 1,878
+  units) for about the same lost sales.
+- **Adding back missing sizes** made little difference, because sizes rarely ran out. The
   same idea was worth 1.4 points on M5 in [week 2](week2_results.md).
 
-**Similar campaigns.** Average error of the uplift estimate over 100 campaigns: 15%
-from similar campaigns, 17% from the average of all campaigns, 45% if ignored. With
-a log of 24, most of the gain is from having any log. Finding similar ones adds a
-little.
+**Similar campaigns.** Average error of the first-week estimate over 80 campaigns: 17%
+from similar campaigns, 39% from the average of all campaigns, 55% if ignored. When
+campaigns range from small to very large, one average is not enough.
 
 **Slowing as stock runs out.** When stores opened a week with half to one times the
-plan in stock, the plan said 1,741 units, the size-aware projection 881, and actual
-sales were 872. With 1 to 1.5 times the plan it projected 30,547 and 25,803 sold, so
-it still runs high there.
+plan in stock, the plan said 1,940 units, the size-aware projection 923, and actual
+sales were 1,008. With 1 to 1.5 times the plan it projected 158,621 and 150,836 sold.
 
 ## Limits
 
 - No substitution between sizes or colors: a missing size is a lost sale.
 - Facing is assumed not to change demand. A bigger display may sell more.
-- Service costs, the four-week facing rule and the similarity weights are judgement
+- No dip after a campaign, when shoppers have already bought, is modelled.
+- The 90% cap for basics, the 50% fade, the four-week facing rule and the similarity weights are judgement
   calls in `config/plan.yaml`, not measured.
 - The simulated season assumes delivery at the start of every week.

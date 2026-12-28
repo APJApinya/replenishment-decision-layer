@@ -5,7 +5,8 @@ import pandas as pd
 import pytest
 
 from rdl.budget import growth, split_budget
-from rdl.campaigns import estimate_uplift, measure_uplift
+from rdl.campaigns import (estimate_uplift, impact_in_week, measure_uplift, read_campaign_sheet,
+                           weekly_impacts)
 from rdl.cli import main
 from rdl.facing import facing_for_week, split_facing
 from rdl.fashion import FULL, make_season, run_season
@@ -15,12 +16,14 @@ from rdl.sizes import demand_with_all_sizes, expected_sales, project, split_size
 from rdl.weekly_plan import PlanHistory, plan_lines, service_level, share_warehouse, weekly_plan
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "weekly_plan"
+WEEK = "2027-03-01"
 CURVE = np.array([0.1, 0.25, 0.3, 0.22, 0.13])
 
 
 def _example():
-    return [pd.read_csv(EXAMPLE / f"{n}.csv")
-            for n in ("lines", "campaigns", "campaign_log", "plan_history")]
+    campaigns, log = read_campaign_sheet(EXAMPLE / "campaigns.csv", EXAMPLE / "results.csv")
+    return [pd.read_csv(EXAMPLE / "lines.csv"), campaigns, log,
+            pd.read_csv(EXAMPLE / "plan_history.csv"), WEEK]
 
 
 def test_the_planners_own_example():
@@ -50,11 +53,11 @@ def test_short_warehouse_is_shared_and_never_oversent():
 
 
 def test_bad_inputs_are_named():
-    lines, campaigns, log, history = _example()
+    lines, campaigns, log, history, week = _example()
     with pytest.raises(ValueError, match="C1"):
-        plan_lines(lines, campaigns[campaigns["campaign_id"] != "C1"], log, history)
+        plan_lines(lines, campaigns[campaigns["campaign_id"] != "C1"], log, history, week)
     with pytest.raises(ValueError, match="core, seasonal"):
-        plan_lines(lines.assign(item_type="basic"), campaigns, log, history)
+        plan_lines(lines.assign(item_type="basic"), campaigns, log, history, week)
 
 
 def test_buffer_covers_nine_in_ten_similar_weeks():
@@ -69,8 +72,9 @@ def test_buffer_covers_nine_in_ten_similar_weeks():
 
 
 def test_service_level_follows_from_costs():
-    assert service_level(0.45, 0.05) == pytest.approx(0.90)
-    assert service_level(0.45, 0.15) == pytest.approx(0.75)
+    assert service_level(0.40, 0.80, 0.9) == pytest.approx(60 / 80)
+    assert service_level(0.35, 0.80, 0.9) == pytest.approx(65 / 80)
+    assert service_level(0.375, 0.50, 0.9) == 0.9      # clears above cost: the cap decides
 
 
 def test_budget_adds_up_and_moves_with_campaigns():
@@ -97,8 +101,8 @@ def test_uplift_is_measured_against_lines_without_the_campaign():
 
 
 def test_similar_campaigns():
-    _, campaigns, log, _ = _example()
-    plan = campaigns.to_dict("records")[1]
+    _, campaigns, log, *_ = _example()
+    plan = campaigns.set_index("campaign_id", drop=False).loc["C2"].to_dict()
     e = estimate_uplift(plan, log)
     assert e.source == "similar campaigns"
     assert e.matches.iloc[0]["campaign_id"] == "P03"        # same type, category, depth
@@ -170,10 +174,57 @@ def test_plan_engine_uses_only_the_past():
 
 
 def test_commands(db_path, tmp_path):
-    main(["plan", "--inputs", str(EXAMPLE), "--out", str(tmp_path)])
-    assert len(pd.read_csv(tmp_path / "weekly_plan.csv")) == 6
+    main(["plan", "--inputs", str(EXAMPLE), "--week", WEEK, "--out", str(tmp_path)])
+    assert len(pd.read_csv(tmp_path / "weekly_plan.csv")) == 7
     main(["budget", "--total", "8000", "--weeks", str(EXAMPLE / "budget.csv"), "--out", str(tmp_path)])
     assert pd.read_csv(tmp_path / "weekly_targets.csv")["target"].sum() == pytest.approx(8000, abs=3)
     main(["evaluate-plan", "--db", str(db_path), "--out", str(tmp_path), "--jobs", "2", "--seeds", "1"])
     assert {p.stem for p in tmp_path.glob("week3_*.csv")} == {"week3_" + n for n in (
         "base_weeks", "budget_split", "policies", "season_plans", "season_campaigns", "season_sizes")}
+
+
+def test_campaign_fades_toward_normal():
+    assert weekly_impacts(10, 4, 0.5) == pytest.approx([10, 5.5, 3.25, 2.125])
+    assert weekly_impacts(2, 3, 0.5) == pytest.approx([2, 1.5, 1.25])    # small ones fade too
+    own = weekly_impacts(10, 4, 0.5, [np.nan, 5, 2.5, 2])
+    assert own.tolist() == [10, 5, 2.5, 2]
+
+
+def test_impact_follows_the_dates():
+    x = np.array([10, 5, 2.5, 2])
+    week = lambda d: impact_in_week("2027-02-22", "2027-03-21", x, d)
+    assert [week(d) for d in ("2027-02-15", "2027-02-22", "2027-03-01", "2027-03-15", "2027-03-22")] == [
+        1, 10, 5, 2, 1]
+    # A 3-day campaign lifts 3 days of the week, not all 7.
+    assert impact_in_week("2027-03-01", "2027-03-03", np.array([8.0]), "2027-03-01") == pytest.approx(4)
+
+
+def test_fade_is_measured_against_sales_before_the_campaign():
+    lines, *rest = _example()
+    bag = lines[lines["style"] == "Example bag"]
+    assert bag["last_week_sales"].iloc[0] == 880          # week 1 at x10
+    for week, plan in (("2027-02-22", 900), ("2027-03-01", 450), ("2027-03-08", 225), ("2027-03-15", 180)):
+        assert plan_lines(bag, *rest[:-1], week)["plan"].iloc[0] == plan
+    # Without the "before" figure, last week's lift is taken back out: 880 / 10 x 5.
+    unknown = bag.assign(sales_before_campaign=np.nan)
+    assert plan_lines(unknown, *rest)["plan"].iloc[0] == 440
+
+
+def test_campaign_sheet_errors_are_named(tmp_path):
+    text = (EXAMPLE / "campaigns.csv").read_text()
+    bad = tmp_path / "c.csv"
+    bad.write_text(text.replace("2027-03-21", "2027-01-21"))
+    with pytest.raises(ValueError, match="C4"):
+        read_campaign_sheet(bad, EXAMPLE / "results.csv")
+    # Title rows above the header, as in the Google Sheet, are skipped.
+    bad.write_text("Campaigns\n\n" + text)
+    c, log = read_campaign_sheet(bad, EXAMPLE / "results.csv")
+    assert len(c) == 10 and log.loc[log["campaign_id"] == "P01", "uplift"].iloc[0] == pytest.approx(2.1)
+
+
+def test_the_sheets_own_fade_setting_is_used(tmp_path):
+    f = tmp_path / "c.csv"
+    row = "C1,x,KOL,tops,10%,2027-03-01,2027-03-14,2.0,,,,,,,,2,2.0,1.8,,,,,,"
+    f.write_text((EXAMPLE / "campaigns.csv").read_text().splitlines()[0] + "\n" + row + "\n")
+    c, _ = read_campaign_sheet(f, EXAMPLE / "results.csv")
+    assert c["own"][0][0] == 1.8

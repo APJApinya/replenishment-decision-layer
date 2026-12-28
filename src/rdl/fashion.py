@@ -17,18 +17,20 @@ import numpy as np
 import pandas as pd
 
 from .budget import growth, split_budget
-from .campaigns import estimate_uplift
+from .campaigns import estimate_uplift, weekly_impacts
 from .config import load_yaml
 from .facing import facing_for_week, split_facing
 from .sizes import demand_with_all_sizes, expected_sales, split_sizes
-from .weekly_plan import PlanHistory, normal_sales, service_level, share_warehouse
+from .weekly_plan import PlanHistory, normal_sales, service_levels, share_warehouse
 
 WEEKS, STORES, STYLES, COLORS = 24, 6, 6, 3
 CURVE = np.array([0.10, 0.25, 0.30, 0.22, 0.13])   # XS to XL
 CATEGORIES = ["tops", "bottoms"]
 FIRST_MONTH = 3
 # True average effect: type multiplier, plus extra per point of discount.
-TRUE_EFFECT = {"price promotion": (1.1, 3.0), "KOL": (1.7, 1.0), "member day": (1.4, 2.0)}
+TRUE_EFFECT = {"price promotion": (1.1, 3.0), "KOL": (1.7, 1.0), "member day": (1.4, 2.0),
+               "big event": (5.0, 5.0)}
+STARTS = (3, 8, 13, 18)       # weeks a campaign begins; each runs 1 week or 4
 
 
 @dataclass(frozen=True)
@@ -51,7 +53,7 @@ def _campaign(rng, i, noise=0.12) -> tuple[dict, float]:
     kind = str(rng.choice(list(TRUE_EFFECT)))
     c = {"campaign_id": f"SIM{i:02d}", "type": kind, "category": str(rng.choice(CATEGORIES)),
          "discount": float(rng.choice([0, 0.1, 0.2, 0.3])), "month": int(rng.integers(1, 13)),
-         "days": 7}
+         "days": int(rng.choice([7, 28]))}
     a, b = TRUE_EFFECT[kind]
     lift = (a + b * c["discount"]) * (1.15 if c["category"] == "tops" else 1.0)
     return c, float(lift * np.exp(rng.normal(0, noise)))
@@ -77,10 +79,13 @@ def make_season(seed: int) -> Season:
     shape[6] *= 1.25                                   # a holiday week
     lift = np.ones((WEEKS, len(base)))
     campaigns = []
-    for i, w in enumerate((4, 9, 12, 17, 20)):
+    for i, w in enumerate(STARTS):
         c, x = _campaign(rng, 90 + i)
         c.update(week=w, month=FIRST_MONTH + w * 12 // 52)
-        lift[w, np.array(CATEGORIES)[style % 2] == c["category"]] = x
+        # How fast each one really fades differs, and the planner is not told.
+        real = weekly_impacts(x, c["days"] // 7, rng.uniform(0.3, 0.7))
+        for n, v in enumerate(real):
+            lift[w + n, np.array(CATEGORIES)[style % 2] == c["category"]] = v
         campaigns.append(c)
 
     mean = base * shape[:, None] * lift * rng.lognormal(-0.02, 0.2, lift.shape)
@@ -101,6 +106,8 @@ class Plan:
     name: str = "Full weekly plan"
     use_growth: bool = True
     use_campaigns: bool = True
+    fade: bool = True                   # off: week 1's effect for the whole campaign
+    base_before: bool = True            # off: divide the lift out of campaign weeks
     correct_sizes: bool = True
     change_facing: bool = True
     base_weeks: int | None = None
@@ -110,7 +117,7 @@ class Plan:
 def run_season(s: Season, plan: Plan, level: float | None = None) -> dict:
     cfg = load_yaml("plan.yaml")
     n_base = plan.base_weeks or int(cfg["base_weeks"])
-    level = level or service_level(**cfg["service"]["seasonal"])
+    level = level or service_levels(cfg["service"])["seasonal"]
     n = len(s.base)
     sc = s.style * COLORS + s.color
     category = np.array(CATEGORIES)[s.style % 2]
@@ -121,8 +128,10 @@ def run_season(s: Season, plan: Plan, level: float | None = None) -> dict:
     guess = np.ones((WEEKS, n))
     if plan.use_campaigns:
         for c in s.campaigns:
-            guess[c["week"], category == c["category"]] = estimate_uplift(
-                c, s.log, cfg["campaigns"]).uplift
+            first = estimate_uplift(c, s.log, cfg["campaigns"]).uplift
+            fade = cfg["campaigns"]["fade"] if plan.fade else 1.0
+            for k, v in enumerate(weekly_impacts(first, c["days"] // 7, fade)):
+                guess[c["week"] + k, category == c["category"]] = v
 
     # Shelf at launch: about one normal week of sales per style (as in the planner's
     # example), shared by color. Late season: one of each size.
@@ -144,9 +153,12 @@ def run_season(s: Season, plan: Plan, level: float | None = None) -> dict:
         elif plan.cover_weeks:
             base = sales[max(0, w - 4):w].mean(axis=0)
         else:
-            # Bring each recent week to this week's level, then average.
-            back = range(max(0, w - n_base), w)
-            base = np.mean([normal[b] * np.prod(change[b + 1:w + 1]) for b in back], axis=0)
+            # Bring each recent week to this week's level, then average. Campaign
+            # weeks are skipped, so the base is sales from before the campaign.
+            level_now = np.array([normal[b] * np.prod(change[b + 1:w + 1]) for b in range(w)])
+            use = guess[:w] == 1 if plan.base_before else np.ones((w, n), dtype=bool)
+            use &= np.cumsum(use[::-1], axis=0)[::-1] <= n_base
+            base = (level_now * use).sum(axis=0) / np.maximum(use.sum(axis=0), 1)
         plans[w] = base * guess[w]
 
         if plan.cover_weeks:
@@ -192,6 +204,8 @@ FULL = Plan()
 PLANS = [
     FULL,
     replace(FULL, name="Without campaign plan", use_campaigns=False),
+    replace(FULL, name="Campaign effect never fades", fade=False),
+    replace(FULL, name="Campaign weeks kept in the base", base_before=False),
     replace(FULL, name="Without weekly targets", use_growth=False),
     replace(FULL, name="Without adding back missing sizes", correct_sizes=False),
     replace(FULL, name="Facing fixed at launch level", change_facing=False),

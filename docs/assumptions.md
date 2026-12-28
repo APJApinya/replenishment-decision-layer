@@ -37,7 +37,9 @@ the results.
 - Campaigns, colors, sizes, facing and warehouse stock are **simulated** in
   `src/rdl/fashion.py`, with invented campaign effects. M5 has none of them.
 - Every number in `examples/weekly_plan/` is invented.
-- Margin and leftover costs behind the 90% and 75% levels are examples.
+- Cost of goods (35-40%) and clearance discounts (50% basics, 80% seasonal) are the
+  planner's rough figures. The 90% cap for basics is a judgement.
+- Campaign effects fade by half each week unless the planner enters other numbers.
 - On M5 the plan keeps one unit of facing per item on top of the forecast.
 
 **Known limitations**

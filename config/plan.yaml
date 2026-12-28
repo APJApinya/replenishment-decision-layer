@@ -11,12 +11,15 @@ moving_holidays:
   Thanksgiving: [4, 3]
   Christmas: [14, 6]
 
-# The buffer covers this share of similar past weeks. Each level follows from
-# margin / (margin + loss on a leftover unit). These two costs are examples,
-# not real figures: replace them with your own.
+# The buffer covers this share of similar past weeks:
+#   margin / (margin + loss on a cleared leftover), as shares of the selling price.
+# Costs and discounts are the planner's rough figures (Dec 2026).
 service:
-  core:     {margin: 0.45, leftover_loss: 0.05}   # carries over, so covers 90%
-  seasonal: {margin: 0.45, leftover_loss: 0.15}   # ends in markdown, so covers 75%
+  cost_of_goods: 0.375          # middle of 35-40%
+  clearance_discount:
+    core: 0.50                  # still sells above cost, so nothing is lost: uses max_level
+    seasonal: 0.80              # sells at 20, cost 37.5: loses 17.5, so covers 78%
+  max_level: 0.90               # a JUDGEMENT, not calculated. Leftovers also take up space and cash.
 min_similar_weeks: 30      # below this, use a formula instead of the plan history
 fallback_spread: 2.0       # variance / mean of weekly sales used by that formula
 
@@ -27,6 +30,7 @@ facing:
   full_cover_weeks: 4      # warehouse stock (weeks of plan) that supports full facing
 
 campaigns:
+  fade: 0.5                # share of the EXTRA sales left after each week: x10, x5.5, x3.25, x2.1
   max_matches: 5
   min_similarity: 0.5
   # How much each trait counts when looking for similar past campaigns.

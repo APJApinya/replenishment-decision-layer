@@ -5,7 +5,7 @@
   rdl backtest  --db data/rdl.sqlite --weeks 2 3 4 --engine
   rdl evaluate  --db data/rdl.sqlite          (all week 2 tests)
   rdl recommend --db data/rdl.sqlite --date 2016-05-16
-  rdl plan      --inputs examples/weekly_plan (this week's plan and order per store and color)
+  rdl plan      --inputs examples/weekly_plan --week 2027-03-01
   rdl budget    --total 8000 --weeks examples/weekly_plan/budget.csv
   rdl evaluate-plan --db data/rdl.sqlite      (weekly plan tests, M5 and simulated season)
 """
@@ -19,6 +19,7 @@ import pandas as pd
 
 from .backtest import evaluate_forecasts, run_backtest
 from .budget import growth, split_budget
+from .campaigns import read_campaign_sheet
 from .data import build_database
 from .engine import AllocationEngine
 from .experiments import evaluate_engine
@@ -71,6 +72,7 @@ def main(argv=None) -> None:
 
     pw = sub.add_parser("plan", help="Weekly plan, target stock and order from a planner's CSVs")
     pw.add_argument("--inputs", type=Path, required=True)
+    pw.add_argument("--week", required=True, help="First day of the week to plan, YYYY-MM-DD")
     pw.add_argument("--out", type=Path, default=Path("reports"))
 
     pb = sub.add_parser("budget", help="Split a total budget into weekly targets")
@@ -95,7 +97,8 @@ def main(argv=None) -> None:
     a.out.mkdir(parents=True, exist_ok=True)
     if a.cmd == "plan":
         read = lambda name: pd.read_csv(a.inputs / f"{name}.csv")
-        df = plan_lines(read("lines"), read("campaigns"), read("campaign_log"), read("plan_history"))
+        campaigns, log = read_campaign_sheet(a.inputs / "campaigns.csv", a.inputs / "results.csv")
+        df = plan_lines(read("lines"), campaigns, log, read("plan_history"), a.week)
         df.to_csv(a.out / "weekly_plan.csv", index=False)
         for r in df.to_dict("records"):
             print(f"{r['store']}, {r['style']}, {r['color']}: {r['reason']}")

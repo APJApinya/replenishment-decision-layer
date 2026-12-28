@@ -10,16 +10,25 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from .campaigns import estimate_uplift
+from .campaigns import estimate_uplift, impact_in_week, weekly_impacts
 from .config import load_yaml
 from .demand import DemandDistribution
 from .facing import facing_for_week, whole_units
 
 
-def service_level(margin: float, leftover_loss: float) -> float:
-    """Share of weeks worth covering: a missed sale loses the margin, a leftover
-    unit loses the markdown."""
-    return margin / (margin + leftover_loss)
+def service_level(cost_of_goods: float, clearance_discount: float, max_level: float) -> float:
+    """Share of weeks worth covering. A missed sale loses the margin. A leftover
+    loses its cost less what it clears for, which is nothing if it clears above cost.
+    All are shares of the full price. max_level caps the answer."""
+    margin = 1 - cost_of_goods
+    loss = max(cost_of_goods - (1 - clearance_discount), 0)
+    return min(margin / (margin + loss), max_level)
+
+
+def service_levels(service: dict) -> dict[str, float]:
+    """The level per item type, from the settings in config/plan.yaml."""
+    return {k: service_level(service["cost_of_goods"], d, service["max_level"])
+            for k, d in service["clearance_discount"].items()}
 
 
 def normal_sales(sales, in_stock_share=1.0, lift=1.0, max_inventory_factor: float = 2.0):
@@ -87,28 +96,48 @@ def share_warehouse(need: np.ndarray, available: float) -> np.ndarray:
 
 
 def plan_lines(lines: pd.DataFrame, campaigns: pd.DataFrame, log: pd.DataFrame,
-               history: pd.DataFrame, settings: dict | None = None) -> pd.DataFrame:
-    """Plan one week from a planner's tables (see examples/weekly_plan/)."""
+               history: pd.DataFrame, week, settings: dict | None = None) -> pd.DataFrame:
+    """Plan the week starting on `week` from a planner's tables (examples/weekly_plan/)."""
     cfg = settings or load_yaml("plan.yaml")
+    week = pd.Timestamp(week)
     out = lines.copy()
     unknown = set(out["campaign_id"].dropna()) - set(campaigns["campaign_id"])
     if unknown:
-        raise ValueError(f"campaign not in the campaign plan: {', '.join(sorted(unknown))}")
-    est = {c["campaign_id"]: estimate_uplift(c, log, cfg["campaigns"])
-           for c in campaigns.to_dict("records")}
-    pick = lambda f, none: [none if pd.isna(c) else f(est[c]) for c in out["campaign_id"]]
-    out["campaign_uplift"] = pick(lambda e: e.uplift, 1.0)
-    out["uplift_source"] = pick(lambda e: e.source, "")
+        raise ValueError(f"campaign not in the campaign sheet: {', '.join(sorted(unknown))}")
+    now, before, source, nth = {}, {}, {}, {}
+    for c in campaigns[campaigns["campaign_id"].isin(out["campaign_id"])].to_dict("records"):
+        k = c["campaign_id"]
+        # A campaign can't be its own evidence.
+        e = estimate_uplift(c, log[log["campaign_id"] != k], cfg["campaigns"])
+        impacts = weekly_impacts(e.uplift, -(-c["days"] // 7), cfg["campaigns"]["fade"],
+                                 [np.nan] + c["own"])
+        now[k] = impact_in_week(c["start"], c["end"], impacts, week)
+        before[k] = impact_in_week(c["start"], c["end"], impacts, week - pd.Timedelta(days=7))
+        source[k] = e.source
+        nth[k] = (week - c["start"]).days // 7 + 1 if c["start"] <= week <= c["end"] else np.nan
+    ids = out["campaign_id"]
+    out["campaign_uplift"] = ids.map(now).fillna(1.0).astype(float)
+    out["last_week_uplift"] = ids.map(before).fillna(1.0).astype(float)
+    out["campaign_week"] = ids.map(nth).astype(float)
+    live = out["campaign_uplift"] != 1
+    out["uplift_source"] = ids.map(source).where(live | (ids.map(source) == "none")).fillna("")
+    # During and after a campaign, start from sales before it when they are known.
+    # Otherwise take the lift back out of last week's sales.
+    known = out["sales_before_campaign"].notna()
+    out["base_sales"] = out["sales_before_campaign"].fillna(out["last_week_sales"])
+    lift = out["last_week_uplift"].where(~known, 1.0)
+    in_stock = out["sizes_in_stock"].where(~known, 1.0)
     out["plan"] = np.round(weekly_plan(
-        out["last_week_sales"], 1 + out["target_growth"], out["price_factor"],
-        out["campaign_uplift"], out["sizes_in_stock"], out["last_week_uplift"],
+        out["base_sales"], 1 + out["target_growth"], out["price_factor"],
+        out["campaign_uplift"], in_stock, lift,
         cfg["max_inventory_factor"]))
 
     past = PlanHistory(history["plan"], history["actual"], cfg["min_similar_weeks"],
                        cfg["fallback_spread"])
-    level = out["item_type"].map({k: service_level(**v) for k, v in cfg["service"].items()})
+    levels = service_levels(cfg["service"])
+    level = out["item_type"].map(levels)
     if level.isna().any():
-        raise ValueError(f"item_type must be one of: {', '.join(cfg['service'])}")
+        raise ValueError(f"item_type must be one of: {', '.join(levels)}")
     own = out.pop("buffer_override")
     out["buffer"] = 0.0
     for lv in level.unique():
@@ -130,18 +159,22 @@ def plan_lines(lines: pd.DataFrame, campaigns: pd.DataFrame, log: pd.DataFrame,
 
 
 def _reason(r: dict) -> str:
-    text = f"Sold {r['last_week_sales']:.0f} last week"
-    if r["sizes_in_stock"] < 1:
-        text += f" with {r['sizes_in_stock']:.0%} of sizes in stock"
-    if r["last_week_uplift"] != 1:
-        text += f", during a x{r['last_week_uplift']:.1f} campaign"
+    if pd.notna(r["sales_before_campaign"]):
+        text = f"Sold {r['base_sales']:.0f} a week before the campaign"
+    else:
+        text = f"Sold {r['last_week_sales']:.0f} last week"
+        if r["sizes_in_stock"] < 1:
+            text += f" with {r['sizes_in_stock']:.0%} of sizes in stock"
+        if r["last_week_uplift"] != 1:
+            text += f", during a x{r['last_week_uplift']:.1f} campaign"
     text += f". Target {r['target_growth']:+.0%}"
     if r["price_factor"] != 1:
         text += f", price x{r['price_factor']:.2f}"
     if r["uplift_source"] == "none":
         text += f", campaign {r['campaign_id']} has no similar past campaign: enter an uplift"
     elif r["uplift_source"]:
-        text += f", campaign x{r['campaign_uplift']:.1f} ({r['uplift_source']})"
+        when = f"campaign week {r['campaign_week']:.0f}" if r["campaign_week"] > 1 else "campaign"
+        text += f", {when} x{r['campaign_uplift']:.1f} ({r['uplift_source']})"
     text += (f": plan {r['plan']:.0f} + buffer {r['buffer']:.0f} + facing {r['facing']:.0f}"
              f" = {r['target_stock']:.0f}.")
     if r["send"] < r["need"]:
