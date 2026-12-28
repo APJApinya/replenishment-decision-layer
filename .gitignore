@@ -7,3 +7,6 @@ data/*.sqlite
 reports/
 .pytest_cache/
 *.egg-info/
+data/alligator/
+*.new
+google-key*.json

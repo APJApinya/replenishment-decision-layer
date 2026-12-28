@@ -24,6 +24,10 @@ sales x weekly target x campaign, plus buffer and facing, by color and size. See
 [how it works](docs/weekly_plan.md) and [what it is worth](docs/week3_results.md),
 including where it does not beat the week 2 engine.
 
+**Alligator project** is the interface: the recommendations table, the calculation behind
+every number, and a private link to the campaign Google Sheet. Run
+`pip install -e ".[app]"`, then `alligator`. See [the interface](docs/alligator.md).
+
 ## Data
 
 Public data only: the [M5 Forecasting](https://www.kaggle.com/competitions/m5-forecasting-accuracy/data)
@@ -76,6 +80,7 @@ pytest
 | `src/rdl/plan_experiments.py` | The weekly plan tests |
 | `src/rdl/simulate.py` | Day-by-day stock simulation per store |
 | `src/rdl/metrics.py` | Lost sales, sell-through, overstock |
+| `src/alligator/` | The interface, separate from the engine |
 | `docs/` | Data model and assumptions for the case write-up |
 
 ## Roadmap (3-week time-box)

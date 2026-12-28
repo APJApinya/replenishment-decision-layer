@@ -63,6 +63,10 @@ class PlanHistory:
     def _bands(plan):
         return np.round(np.log2(np.maximum(plan, 0.25))).astype(int)
 
+    def similar_weeks(self, plan) -> np.ndarray:
+        """How many past weeks had a plan of about the same size."""
+        return np.array([(self._band == b).sum() for b in self._bands(np.asarray(plan, dtype=float))])
+
     def outcomes(self, plan, points: int = 99) -> np.ndarray:
         """Lines x points: evenly likely sales outcomes for each plan."""
         plan = np.asarray(plan, dtype=float)
