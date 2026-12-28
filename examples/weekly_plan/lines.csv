@@ -1,0 +1,8 @@
+store,style,color,item_type,last_week_sales,sales_before_campaign,sizes_in_stock,target_growth,price_factor,campaign_id,buffer_override,full_facing,min_facing,warehouse_units,stock_now,on_order
+Store A,Example tee,Black,core,100,,1,0.20,1,C1,40,100,50,2000,150,0
+Store B,Example tee,Black,core,60,,0.8,0.20,1,C1,,80,40,2000,45,0
+Store A,Example tee,Pink,seasonal,40,,1,0.20,1,C1,,60,30,90,30,0
+Store B,Example tee,Pink,seasonal,25,,0.7,0.20,1,C1,,50,25,90,20,0
+Store A,Example jeans,Blue,core,90,,1,0.10,1,C3,,60,30,900,70,20
+Store B,Example jeans,Blue,core,50,,1,0.10,1,C2,,50,30,900,40,0
+Store A,Example bag,Red,seasonal,880,90,1,0,1,C4,,40,20,3000,120,0

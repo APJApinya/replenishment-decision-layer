@@ -23,6 +23,9 @@ class DemandDistribution:
         self._r = self.mean ** 2 / (self.var - self.mean)
         self._p = self._r / (self._r + self.mean)
 
+    def take(self, i) -> DemandDistribution:
+        return DemandDistribution(self.mean[i], self.var[i])
+
     def quantile(self, q: float) -> np.ndarray:
         return nbinom.ppf(q, self._r, self._p)
 
