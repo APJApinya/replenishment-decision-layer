@@ -292,3 +292,104 @@ def test_targets_on_the_page():
     assert any("short of the target" in m.value for m in at.markdown)
     next(b for b in at.button if b.label == "Use suggestion").click().run()
     assert at.metric[0].value == before and not storage.revised("targets")
+
+
+# --- Actions to reach the target ---
+
+def _with(actions, weeks=9, week=WEEK, lines=None):
+    campaigns, log = storage.load_campaigns()
+    lines = storage.load("lines") if lines is None else lines
+    history = storage.load("plan_history")
+    plan, _ = planning.apply_edits(planning.calculate(lines, campaigns, log, history, week, actions=actions), {})
+    ahead = outlook.forecast(lines, plan, campaigns, log, history, week, weeks, {}, storage.load("dc_arrivals"),
+                             actions=actions)
+    return outlook.add_targets(ahead, {}), plan, campaigns, log
+
+
+LAYOUT = {"kind": "layout", "name": "Store layout", "keys": [BAG], "start": "2027-03-08", "weeks": 2,
+          "impact": 1.0, "facing": 1.5}
+CAMPAIGN = {"kind": "campaign", "name": "KOL", "keys": [TEE_A], "start": "2027-03-08", "weeks": 2,
+            "impact": 2.0, "fade": 0.5}
+NEW = {"kind": "new", "name": "New cap", "start": "2027-03-15", "weeks": 4, "sales": 50, "units": 120}
+
+
+def test_more_shelf_stock_alone_does_not_sell_more():
+    plain, layout = _with([])[0], _with([LAYOUT])[0]
+    assert layout["plan"].equals(plain["plan"]) and layout["sales"].equals(plain["sales"])
+    a, b = _line(plain, BAG), _line(layout, BAG)
+    assert (b["target_stock"] - a["target_stock"]).tolist()[:4] == [0, 20, 20, 0]       # facing 40 -> 60
+    assert b["delivered"].iloc[1] == a["delivered"].iloc[1] + 20
+    more = _line(_with([{**LAYOUT, "impact": 1.2}])[0], BAG)
+    assert more["plan"].iloc[1] == round(a["plan"].iloc[1] * 1.2)
+
+
+def test_a_campaign_lifts_demand_and_deliveries_but_not_the_target():
+    plain, ahead = _line(_with([])[0], TEE_A), _line(_with([CAMPAIGN])[0], TEE_A)
+    assert list(ahead["plan"] / plain["plan"])[:4] == [1, 2, 1.5, 1]
+    assert ahead["target"].equals(plain["target"]) and ahead["normal"].equals(plain["normal"])
+    assert ahead["delivered"].iloc[1] > plain["delivered"].iloc[1]
+    others = lambda df: df[df["key"].str.contains("jeans")].reset_index(drop=True)
+    pd.testing.assert_frame_equal(others(_with([])[0]), others(_with([CAMPAIGN])[0]))
+
+
+@pytest.mark.parametrize("before", [float("nan"), 100])
+def test_the_allocation_page_carries_the_action_and_takes_it_out_again(before):
+    lines = storage.load("lines").assign(campaign_id=pd.NA, sales_before_campaign=before)
+    for week, boost, last in [("2027-03-08", 2, 1), ("2027-03-15", 1.5, 2), ("2027-03-22", 1, 1.5)]:
+        plan, campaigns, log = _with([CAMPAIGN], 1, week, lines)[1:]
+        r = plan.set_index("key", drop=False).loc[TEE_A].to_dict()
+        base = 100 / last if pd.isna(before) else 100
+        assert r["plan"] == round(base * 1.2 * boost)
+        steps = {s["Step"]: s["Result"] for s in planning.explain(r, campaigns, log, week)}
+        assert steps["× campaign"] == pytest.approx(r["plan"], abs=0.501)
+        assert ("× your action" in steps) == (boost != 1)
+        assert next(iter(steps.values())) == 100                         # shown as entered
+
+
+def test_a_new_item_sells_only_what_was_bought():
+    ahead = _with([NEW])[0]
+    cap = ahead[ahead["style"] == "New cap"].set_index("week")
+    assert list(cap["sales"])[:7] == [0, 0, 50, 50, 20, 0, 0] and cap["lost"].sum() == 80
+    assert cap.loc["2027-03-08", "dc_arrivals"] == 120 and cap["target"].sum() == 0
+    old = ahead[ahead["style"] != "New cap"]
+    assert old["sales"].sum() == _with([])[0]["sales"].sum()
+    done = outlook.past(storage.load("weekly_sales"), WEEK)
+    row = outlook.situation(done, ahead, WEEK, "2027-04-19", ["style"]).set_index("style").loc["New cap"]
+    assert row["status"] == outlook.RUNNING_OUT and row["lost"] == 80
+    later = _with([NEW], 3, "2027-03-22")[0]                              # a week after it started
+    assert list(later.loc[later["style"] == "New cap", "sales"]) == [50, 20, 0]
+
+
+def test_the_page_asks_what_to_do_about_a_high_target():
+    at = _open()
+    assert not any("How will you sell" in m.value for m in at.markdown)
+    at.number_input[0].set_value(9000).run()
+    button = lambda label: next(b for b in at.button if b.label == label)
+    button("Split over the weeks").click().run()
+    assert any("How will you sell the extra" in m.value for m in at.markdown)
+    made = int(at.metric[1].value.replace(",", ""))
+    # The suggested impact comes from similar campaigns.
+    button("Add to the plan").click().run()
+    assert not at.exception and len(storage.actions()) == 1 and storage.actions()[0]["impact"] > 1
+    assert int(at.metric[1].value.replace(",", "")) > made and at.metric[0].value == "9,000"
+    button("Remove").click().run()
+    assert not at.exception and not storage.actions()
+    assert int(at.metric[1].value.replace(",", "")) == made
+
+
+@pytest.mark.parametrize("kind", ["New items", "Store layout"])
+def test_the_other_choices_open(kind):
+    at = _open()
+    at.number_input[0].set_value(9000).run()
+    next(b for b in at.button if b.label == "Split over the weeks").click().run()
+    next(x for x in at.get("button_group") if x.label == "What will you do?").set_value(kind).run()
+    assert not at.exception
+    add = next(b for b in at.button if b.label == "Add to the plan")
+    assert add.disabled == (kind == "New items")                          # nothing typed yet
+    if kind == "New items":
+        at.text_input[0].set_value("Cap <b>x")
+        for label, value in [("Extra sales a week, all stores", 100), ("Units you will buy", 900)]:
+            next(n for n in at.number_input if n.label == label).set_value(value)
+        at.run()
+        next(b for b in at.button if b.label == "Add to the plan").click().run()
+        assert not at.exception and storage.actions()[0]["units"] == 900

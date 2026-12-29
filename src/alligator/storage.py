@@ -80,6 +80,15 @@ def save_revised(name: str, changes: dict) -> None:
            json.dumps({w: v for w, v in changes.items() if v}, indent=2, ensure_ascii=False))
 
 
+def actions() -> list[dict]:
+    """What the user decided to do to sell more, oldest first (rdl.actions)."""
+    return _read_json("actions.json").get("actions", [])
+
+
+def save_actions(new: list[dict]) -> None:
+    _write(folder() / "actions.json", json.dumps({"actions": new}, indent=2, ensure_ascii=False))
+
+
 # --- Lines and plan history -------------------------------------------------
 
 def check_lines(raw: pd.DataFrame) -> pd.DataFrame:

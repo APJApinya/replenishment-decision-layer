@@ -9,22 +9,26 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from .actions import effect, with_effect
 from .campaigns import parse_date
 from .weekly_plan import plan_lines
 
 LINE = ["store", "style", "color"]
-COLUMNS = LINE + ["week", "normal", "growth", "price", "campaign", "plan", "opening", "delivered",
+COLUMNS = LINE + ["week", "normal", "growth", "price", "campaign", "boost", "base_plan", "plan", "opening", "delivered",
                   "sales", "lost", "closing", "target_stock", "unmet", "dc_arrivals", "dc_closing"]
 
 
 def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, log: pd.DataFrame,
             history: pd.DataFrame, week, weeks: int, growth: dict | None = None,
-            arrivals: pd.DataFrame | None = None, settings: dict | None = None) -> pd.DataFrame:
+            arrivals: pd.DataFrame | None = None, settings: dict | None = None,
+            actions: list[dict] | None = None) -> pd.DataFrame:
     """One row per line and week, for `weeks` weeks from `week`.
 
     first: the plan for the first week (plan_lines) with `ship`, what really gets sent.
     growth: {week start: target against the week before}, 0.1 = +10%. Missing weeks count as 0.
     arrivals: week, style, color, units reaching the DC. They can go to stores from the week after.
+    actions: what the user decided to do to sell more (rdl.actions). `first` must have them in it.
+    base_plan: the plan without actions.
     """
     lines, first = lines.reset_index(drop=True), first.reset_index(drop=True)
     week = parse_date(week)
@@ -40,15 +44,18 @@ def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, l
     choices = [campaign_list(a, b) for a, b in zip(lines["campaign_id"], later.fillna(""))]
     dates = campaigns.set_index("campaign_id")[["start", "end"]].to_dict("index")
 
+    names = lines[LINE].astype(str).agg(" | ".join, axis=1)
+
     stock, dc = lines["stock_now"].astype(float), lines["warehouse_units"].astype(float)
     plan, normal, up = first, first["normal"], first["target_growth"]
     out = []
     for n in range(weeks):
         at = week + pd.Timedelta(weeks=n)
+        e = effect(actions or [], names, at)
         if n:
             up = pd.Series(float(growth.get(at, 0)), index=lines.index)
             # `normal` has no campaign or missing sizes in it, so it goes in as sales before a campaign.
-            plan = plan_lines(lines.assign(
+            plan = plan_lines(with_effect(lines, e).assign(
                 campaign_id=pd.Series([running(c, dates, at) for c in choices], index=lines.index, dtype="string"),
                 last_week_sales=normal, sales_before_campaign=normal, sizes_in_stock=1.0,
                 target_growth=up, stock_now=stock, on_order=0.0, warehouse_units=dc),
@@ -61,7 +68,8 @@ def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, l
         closing = stock + delivered - sales
         out.append(lines[LINE].assign(
             week=at, normal=normal, growth=up, price=lines["price_factor"],
-            campaign=plan["campaign_uplift"], plan=plan["plan"], opening=stock, delivered=delivered,
+            campaign=plan["campaign_uplift"], boost=e["boost"],
+            base_plan=np.round(normal * (1 + up) * lines["price_factor"] * plan["campaign_uplift"]), plan=plan["plan"], opening=stock, delivered=delivered,
             sales=sales, lost=plan["plan"] - sales, closing=closing,
             target_stock=plan["target_stock"], unmet=(plan["need"] - ship).clip(lower=0),
             dc_arrivals=arriving, dc_closing=dc))

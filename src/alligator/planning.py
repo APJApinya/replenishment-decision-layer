@@ -8,6 +8,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from rdl.actions import effect, with_effect
 from rdl.campaigns import estimate_uplift, weekly_impacts
 from rdl.config import load_yaml
 from rdl.weekly_plan import PlanHistory, normal_sales, plan_lines, service_levels
@@ -19,13 +20,24 @@ def line_key(row) -> str:
     return " | ".join(str(row[c]) for c in LINE)
 
 
-def calculate(lines, campaigns, log, history, week, cfg=None) -> pd.DataFrame:
+def calculate(lines, campaigns, log, history, week, cfg=None, actions=()) -> pd.DataFrame:
     """The engine's plan. A line whose campaign is not in the sheet is planned
-    without it and marked in `missing_campaign`, so one typo can't stop the week."""
+    without it and marked in `missing_campaign`, so one typo can't stop the week.
+    `actions`: the user's decisions to sell more (rdl.actions)."""
     cfg = cfg or load_yaml("plan.yaml")
     known = lines["campaign_id"].isin(campaigns["campaign_id"])
-    out = plan_lines(lines.assign(campaign_id=lines["campaign_id"].where(known)),
-                     campaigns, log, history, week, cfg)
+    names = [line_key(r) for r in lines.to_dict("records")]
+    now = effect(actions, names, week)
+    before = effect(actions, names, pd.Timestamp(week) - pd.Timedelta(days=7))["boost"].to_numpy()
+    out = plan_lines(with_effect(lines, now).assign(
+        campaign_id=lines["campaign_id"].where(known), last_week_sales=lines["last_week_sales"] / before),
+        campaigns, log, history, week, cfg)
+    # Show what the user entered. The effect has its own columns.
+    typed = lines["sales_before_campaign"].notna()
+    out["base_sales"] = lines["sales_before_campaign"].fillna(lines["last_week_sales"])
+    out["last_week_sales"], out["price_factor"] = lines["last_week_sales"], lines["price_factor"]
+    out["boost"], out["facing_boost"] = now["boost"].to_numpy(), now["facing"].to_numpy()
+    out["last_boost"] = np.where(typed, 1.0, before)
     out["missing_campaign"] = lines["campaign_id"].where(~known)
     out["buffer_typed"] = lines["buffer_override"].notna()
     past = PlanHistory(history["plan"], history["actual"], cfg["min_similar_weeks"],
@@ -126,6 +138,10 @@ def explain(r: dict, campaigns: pd.DataFrame, log: pd.DataFrame, week, cfg=None)
             lifted, normal = normal, normal / r["last_week_uplift"]
             add("Take out last week's campaign", f"{number(lifted)} ÷ {number(r['last_week_uplift'], 2)}",
                 normal, "Campaign sheet: the impact in last week's dates")
+    if r["last_boost"] != 1:
+        boosted, normal = normal, normal / r["last_boost"]
+        add("Take out last week's action", f"{number(boosted)} ÷ {number(r['last_boost'], 2)}", normal,
+            "Weekly Sales Plan page: your action's effect last week")
     value = normal * (1 + r["target_growth"])
     add("× weekly target", f"{number(normal)} × {number(1 + r['target_growth'], 2)}", value,
         f"Data page: target_growth is {r['target_growth']:+.0%}")
@@ -133,6 +149,10 @@ def explain(r: dict, campaigns: pd.DataFrame, log: pd.DataFrame, week, cfg=None)
         add("× price", f"{number(value)} × {number(r['price_factor'], 2)}", value * r["price_factor"],
             "Data page: price_factor")
         value *= r["price_factor"]
+    if r["boost"] != 1:
+        add("× your action", f"{number(value)} × {number(r['boost'], 2)}", value * r["boost"],
+            "Weekly Sales Plan page: what you decided to do to reach the target")
+        value *= r["boost"]
     add("× campaign", f"{number(value)} × {number(r['campaign_uplift'], 2)}", value * r["campaign_uplift"],
         _campaign_source(r, campaigns, log, week, cfg))
     add("= sales plan this week", "rounded", r["plan"], "")
@@ -148,6 +168,8 @@ def explain(r: dict, campaigns: pd.DataFrame, log: pd.DataFrame, week, cfg=None)
                    f"{cfg['min_similar_weeks']} needed")
     add("+ buffer", "", r["buffer"], source)
     source = f"Full facing {number(r['full_facing'])}, minimum {number(r['min_facing'])}"
+    if r["facing_boost"] != 1:
+        source += f". × {number(r['facing_boost'], 2)} from your store layout action is in these"
     if r["facing"] < r["full_facing"]:
         source += (f". Reduced because the DC holds less than {cfg['facing']['full_cover_weeks']} "
                    "weeks of this color's plan")

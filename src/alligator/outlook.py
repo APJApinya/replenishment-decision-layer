@@ -9,6 +9,7 @@ import html
 import numpy as np
 import pandas as pd
 
+from rdl.actions import NEW_COLOR, effect, new_items
 from rdl.config import load_yaml
 from rdl.outlook import campaign_list, project, running
 from rdl.targets import WEEK, YEAR, split, suggest
@@ -19,14 +20,20 @@ from .storage import LINE
 RUNNING_OUT, LOW, ENOUGH = "Running out", "Getting low", "Enough"
 
 
-def forecast(lines, plan, campaigns, log, history, week, weeks, growth, arrivals, cfg=None) -> pd.DataFrame:
-    """Coming weeks, starting from the Allocation page's plan with the planner's edits."""
+def forecast(lines, plan, campaigns, log, history, week, weeks, growth, arrivals, cfg=None,
+             actions=()) -> pd.DataFrame:
+    """Coming weeks, starting from the Allocation page's plan with the planner's edits. The user's
+    new items (rdl.actions) are extra rows."""
     known = lines["campaign_id"].isin(campaigns["campaign_id"])
     out = project(lines.assign(campaign_id=lines["campaign_id"].where(known)), plan, campaigns, log,
-                  history, f"{pd.Timestamp(week):%Y-%m-%d}", weeks, growth, arrivals, cfg or load_yaml("plan.yaml"))
-    out["key"] = keys(out)
+                  history, f"{pd.Timestamp(week):%Y-%m-%d}", weeks, growth, arrivals, cfg or load_yaml("plan.yaml"),
+                  list(actions))
     out["dc_now"] = out.set_index(["style", "color"]).index.map(
         lines.groupby(["style", "color"])["warehouse_units"].first())
+    new = new_items(actions, week, weeks)
+    if len(new):
+        out = pd.concat([out, new], ignore_index=True)
+    out["key"] = keys(out)
     return out
 
 
@@ -61,7 +68,7 @@ def by_week(done: pd.DataFrame, ahead: pd.DataFrame, dc: pd.DataFrame, start, en
     weeks = pd.date_range(min(done["week"].min() if len(done) else first, first - YEAR),
                           ahead["week"].max(), freq=WEEK)
     basic = ["sales", "target", "opening", "delivered", "closing"]
-    out = pd.concat([total(done, basic), total(ahead, basic + ["plan", "lost"])]).reindex(weeks)
+    out = pd.concat([total(done, basic), total(ahead, basic + ["plan", "base_plan", "lost"])]).reindex(weeks)
     out["forecast"] = out.index >= first
     out["last_year"] = out["sales"].shift(52)
     out["vs_target"] = out["sales"] / out["target"].where(out["target"] > 0) - 1
@@ -132,18 +139,21 @@ def campaigns_by_week(lines: pd.DataFrame, campaigns: pd.DataFrame, weeks) -> di
 
 # --- Weekly targets ----------------------------------------------------------
 
-def without_campaigns(done: pd.DataFrame, lines: pd.DataFrame, campaigns: pd.DataFrame) -> pd.DataFrame:
-    """Past weeks in which no campaign ran on the line, for the recent trend."""
+def without_campaigns(done: pd.DataFrame, lines: pd.DataFrame, campaigns: pd.DataFrame, actions=()) -> pd.DataFrame:
+    """Past weeks in which no campaign or action ran on the line, for the recent trend."""
     dates = campaigns.set_index("campaign_id")[["start", "end"]].to_dict("index")
     choices = dict(zip(keys(lines), [campaign_list(a, b) for a, b in
                                      zip(lines["campaign_id"], lines["later_campaigns"].fillna(""))]))
     free = [pd.isna(running(choices.get(k, []), dates, w)) for k, w in zip(done["key"], done["week"])]
-    return done[pd.Series(free, index=done.index, dtype=bool)]
+    free = pd.Series(free, index=done.index, dtype=bool)
+    for w, g in done.groupby("week") if actions else ():
+        free[g.index] &= (effect(actions, g["key"], w)["boost"] == 1).to_numpy()
+    return done[free]
 
 
-def factors(done, lines, campaigns, holidays, week, weeks, typed: dict) -> pd.DataFrame:
+def factors(done, lines, campaigns, holidays, week, weeks, typed: dict, actions=()) -> pd.DataFrame:
     """The suggested trend and holiday multipliers, with what the user typed on top."""
-    out = suggest(done, holidays, week, weeks, without_campaigns(done, lines, campaigns))
+    out = suggest(done, holidays, week, weeks, without_campaigns(done, lines, campaigns, actions))
     for w, values in typed.items():
         for name, value in values.items():
             if pd.Timestamp(w) in out.index[1:]:
@@ -153,10 +163,11 @@ def factors(done, lines, campaigns, holidays, week, weeks, typed: dict) -> pd.Da
 
 
 def add_targets(ahead: pd.DataFrame, typed: dict) -> pd.DataFrame:
-    """Each line's weekly target: what was typed, or else what the engine expects to sell."""
+    """Each line's weekly target: what was typed, or else what the engine expects to sell
+    without the user's actions, so an action closes a gap and does not move the goal."""
     own = [typed.get(f"{w:%Y-%m-%d}", {}).get(k) for w, k in zip(ahead["week"], ahead["key"])]
     own = pd.Series(own, index=ahead.index, dtype=float)
-    return ahead.assign(target=own.fillna(ahead["plan"]), typed_target=own.notna())
+    return ahead.assign(target=own.fillna(ahead["base_plan"]), typed_target=own.notna())
 
 
 def revise(typed: dict, ahead: pd.DataFrame, new: dict) -> dict:
@@ -172,7 +183,7 @@ def revise(typed: dict, ahead: pd.DataFrame, new: dict) -> dict:
 def split_total(typed: dict, ahead: pd.DataFrame, total: int) -> dict:
     """Share a total over weeks and lines the way the engine expects them to sell."""
     out = {w: dict(v) for w, v in typed.items()}
-    for w, k, n in zip(ahead["week"], ahead["key"], split(total, ahead["plan"])):
+    for w, k, n in zip(ahead["week"], ahead["key"], split(total, ahead["base_plan"])):
         out.setdefault(f"{w:%Y-%m-%d}", {})[k] = int(n)
     return out
 
@@ -185,14 +196,14 @@ def forget(typed: dict, ahead: pd.DataFrame) -> dict:
 
 def target_table(ahead: pd.DataFrame, weekly: pd.DataFrame, factor: pd.DataFrame) -> pd.DataFrame:
     """One row per coming week: how the suggestion is built, the target, and what can be sold."""
-    g = ahead.assign(plain=ahead["plan"] / ahead["campaign"].where(ahead["campaign"] > 0)).groupby("week")
-    out = g[["plan", "target", "sales", "lost"]].sum()
+    g = ahead.assign(plain=ahead["base_plan"] / ahead["campaign"].where(ahead["campaign"] > 0)).groupby("week")
+    out = g[["base_plan", "plan", "target", "sales", "lost"]].sum()
     plain = g["plain"].sum()
-    out["campaign"] = (out["plan"] / plain.where(plain > 0)).fillna(1)
+    out["campaign"] = (out["base_plan"] / plain.where(plain > 0)).fillna(1)
+    out["added"] = out["plan"] - out["base_plan"]
     out["typed"] = g["typed_target"].any()
     out = out.join(factor).join(weekly["campaigns"])
     out["gap"] = out["sales"] - out["target"]
-    out["reach"] = out["sales"] / out["target"].where(out["target"] > 0)
     return out
 
 
@@ -212,7 +223,7 @@ def stock_available(ahead: pd.DataFrame, end) -> float:
 ROWS = [
     (None, "Sales", "", ""),
     ("target", "Sales target", "Past: the plan in your weekly sales table. Coming: the weekly targets above", "n"),
-    ("plan", "Expected demand", "What the engine expects to sell if stock never runs out", "n"),
+    ("plan", "Expected demand", "What the engine expects to sell if stock never runs out, with your actions", "n"),
     ("sales", "Sales you can make", "Past: actual sales. Coming: expected demand, but never more than the stores hold", "n"),
     ("vs_target", "vs target", "", "%"),
     ("vs_last_week", "vs week before", "", "%"),
@@ -279,7 +290,7 @@ def working(ahead_line: pd.DataFrame, end) -> pd.DataFrame:
     g = ahead_line[ahead_line["week"] <= pd.Timestamp(end)]
     return pd.DataFrame({
         "Week starting": g["week"].dt.date, "Normal sales": g["normal"], "× week change": 1 + g["growth"],
-        "× price": g["price"], "× campaign": g["campaign"], "= expected demand": g["plan"],
+        "× price": g["price"], "× your action": g["boost"], "× campaign": g["campaign"], "= expected demand": g["plan"],
         "Stock at start": g["opening"], "+ delivered": g["delivered"],
         "= can sell": g["opening"] + g["delivered"], "Sales you can make": g["sales"],
         "Lost sales": g["lost"], "Stock at end": g["closing"], "Target stock": g["target_stock"],

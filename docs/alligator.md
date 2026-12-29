@@ -58,7 +58,19 @@ How the sales you can make are worked out (`src/rdl/outlook.py`): the first week
 page, with your edits. After that the weekly plan runs again for each week, from the stock the week
 before left. The DC refills every store to target stock each week while it has units. What it assumes:
 
-- A sales target is a goal. It does not change expected demand or what the DC ships.
+- A sales target is a goal. It does not change expected demand or what the DC ships, because more
+  stock does not sell more by itself. When the target is above expected demand, the page asks what
+  you will do about it, shows what that would add before you save it, and then puts it in the plan:
+
+  | Your action | What changes | Where the number comes from |
+  |---|---|---|
+  | New items | Their own row: extra sales up to the units you buy | You |
+  | Campaign or promotion | Sales × impact, fading each week. Stock and ship QTY follow | Similar campaigns in the campaign sheet, or you |
+  | Store layout | Facing, so target stock and ship QTY. Sales only if you enter extra sales | You |
+
+  An action on existing products also counts on the Allocation page in the weeks it runs, as its own
+  step under *why*. Several actions multiply. Sales a new item takes from other items are not worked
+  out. Remove an action once the campaign is in the sheet, or the item is on the Data page.
 - `price_factor` and `buffer_override` stay the same in every week.
 - Units reaching the DC can go to stores from the week after. Every store is refilled weekly.
 - Sales don't slow down when some sizes run out before others, so real sales can be lower.

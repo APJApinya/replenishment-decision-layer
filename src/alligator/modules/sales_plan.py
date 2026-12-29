@@ -10,6 +10,9 @@ import streamlit as st
 
 from alligator import outlook, planning, storage
 from alligator.modules.replenishment import campaign_status, refresh_sheet, the_plan, tiles
+from rdl.actions import NEW_COLOR
+from rdl.campaigns import estimate_uplift
+from rdl.config import load_yaml
 from rdl.targets import growth
 
 BACK, AHEAD, MAX_AHEAD = 8, 8, 26              # weeks shown at first, and the furthest forecast
@@ -46,10 +49,24 @@ def show() -> None:
     warnings(done, lines, campaigns, holidays, week, end)
     # One week more than shown, because week cover looks at the week after.
     weeks = (end - week).days // 7 + 2
-    factor = outlook.factors(done, lines, campaigns, holidays, week, weeks, storage.revised("factors"))
-    ahead = outlook.forecast(lines, plan, campaigns, log, storage.load("plan_history"), week, weeks,
-                             growth(factor), arrivals)
-    ahead = outlook.add_targets(ahead, storage.revised("targets"))
+    factor = outlook.factors(done, lines, campaigns, holidays, week, weeks, storage.revised("factors"),
+                             storage.actions())
+    history = storage.load("plan_history")
+
+    def run(plan, actions):
+        out = outlook.forecast(lines, plan, campaigns, log, history, week, weeks, growth(factor), arrivals,
+                               actions=actions)
+        return outlook.add_targets(out, storage.revised("targets"))
+
+    def trial(action):
+        """Expected demand and sales in the period if this action were added, all products together."""
+        actions = [*storage.actions(), action]
+        first, _ = planning.apply_edits(planning.calculate(lines, campaigns, log, history, s["week"], actions=actions),
+                                        storage.edits(s["week"]))
+        out = run(first, actions)
+        return out.loc[out["week"] <= end, ["plan", "sales"]].sum()
+
+    ahead = run(plan, storage.actions())
 
     tile_box = st.container()
     mine, by = filters(ahead)
@@ -79,6 +96,8 @@ def show() -> None:
         st.subheader(f"Sales target by week: {name}")
         every_store = set(ahead.merge(coming[["style", "color"]].drop_duplicates())["key"]) == set(keep)
         target_section(coming, table, factor, every_store, end)
+        now = ahead.loc[ahead["week"] <= end, ["plan", "sales"]].sum()
+        decide(coming, name, campaigns, log, now, trial)
     with st.container(key="card_trend"):
         st.subheader(f"Sales trend and stock: {name}")
         charts(table)
@@ -175,9 +194,11 @@ def target_section(coming: pd.DataFrame, table: pd.DataFrame, factor: pd.DataFra
     weeks = list(t.index)
     view = pd.DataFrame({
         "week": [f"{w.day} {w:%b}" for w in weeks], "holidays": t["holidays"], "campaigns": t["campaigns"],
-        "trend": t["trend"], "holiday": t["holiday"], "campaign": t["campaign"], "plan": t["plan"],
-        "target": t["target"], "typed": t["typed"].map({True: "✏️ yours", False: ""}), "sales": t["sales"],
-        "gap": t["gap"], "reach": t["reach"] * 100}).reset_index(drop=True)
+        "trend": t["trend"], "holiday": t["holiday"], "campaign": t["campaign"], "plan": t["base_plan"], "added": t["added"],
+        "target": t["target"], "typed": t["typed"].map({True: "✏️", False: ""}), "sales": t["sales"],
+        "gap": t["gap"]}).reset_index(drop=True)
+    if not t["added"].any():
+        view = view.drop(columns="added")
     view.loc[0, ["trend", "holiday"]] = None            # the first week comes from the Allocation page
     n = lambda label, tip, f="%.0f", **kw: st.column_config.NumberColumn(label, help=tip, format=f, **kw)
     st.data_editor(view, key=changed, hide_index=True, width="stretch", height=38 + 35 * len(view), row_height=35,
@@ -191,12 +212,13 @@ def target_section(coming: pd.DataFrame, table: pd.DataFrame, factor: pd.DataFra
         "holiday": n("holiday ×", "The holiday's effect on the week. You can type here. It counts for all products",
                      "%.2f", min_value=0.0, max_value=20.0),
         "campaign": n("campaign ×", "From the campaign sheet, for the lines shown", "%.2f"),
-        "plan": n("suggested", "Expected demand: normal sales × trend × holiday × price × campaign"),
+        "plan": n("suggested", "Expected demand: normal sales × trend × holiday × price × campaign, "
+                  "before your own actions"),
+        "added": n("your actions", "Extra demand from what you decided to do, below", "%+.0f"),
         "target": n("sales target", "Your target. You can type here", min_value=0, step=1),
-        "typed": st.column_config.TextColumn("", width=70),
+        "typed": st.column_config.TextColumn("yours", help="Marked when the target is yours, not the suggestion", width=55),
         "sales": n("can sell", "Sales you can make: expected demand, but never more than the stores hold"),
-        "gap": n("gap", "Can sell − sales target", "%+.0f"),
-        "reach": n("% of target", "", "%.0f%%")})
+        "gap": n("gap", "Can sell − sales target", "%+.0f")})
     if st.session_state.pop("first_week_factor", False):
         st.warning("The first week's trend and holiday can't be changed here. Its plan comes from the Allocation "
                    "Recommendation page: change target_growth on the Data page.")
@@ -224,7 +246,8 @@ def target_section(coming: pd.DataFrame, table: pd.DataFrame, factor: pd.DataFra
             "New Year and Chinese New Year also count the shopping week before. If last year had a campaign in that "
             "week, its sales are in this number too, so correct it when needed.\n"
             "- **Campaign**: the impact in the campaign sheet, for the dates each campaign runs.\n"
-            "- A **target** is your goal. It does not change the expected demand or what the DC ships.")
+            "- A **target** is your goal. It does not change the expected demand or what the DC ships. To sell more, "
+            "decide what to do about the gap below.")
         why = t[["holidays", "holiday_source", "trend_source"]].iloc[1:]
         st.dataframe(why.set_axis([f"{w.day} {w:%b}" for w in why.index]).rename_axis("week of").rename(columns={
             "holidays": "Thai holidays", "holiday_source": "holiday × from", "trend_source": "trend × from"}),
@@ -240,8 +263,8 @@ def verdict(target: float, demand: float, sales: float, lost: float) -> str:
     if lost and target > sales:
         parts.append(f"**{min(lost, target - sales):,.0f}** because stores run out of stock")
     if above:
-        parts.append(f"**{above:,.0f}** because the target is higher than expected demand, so it needs a stronger "
-                     "campaign, price or range")
+        parts.append(f"**{above:,.0f}** because the target is higher than expected demand. For that part, "
+                     "shipping more does not help: decide below what will")
     return f"🔴 **{target - sales:,.0f} short of the target**: " + ", and ".join(parts) + "."
 
 
@@ -272,6 +295,135 @@ def targets_changed(name: str, weeks: list, coming: pd.DataFrame) -> None:
     targets = outlook.forget(storage.revised("targets"), coming[coming["week"].isin(clear)])
     storage.save_revised("targets", outlook.revise(targets, coming, new))
     next_targets()
+
+
+# --- How to reach the target ---------------------------------------------------
+
+KINDS = {"New items": "new", "Campaign or promotion": "campaign", "Store layout": "layout"}
+
+
+def decide(coming: pd.DataFrame, name: str, campaigns, log, now: pd.Series, trial) -> None:
+    """Ask what will bring the extra sales, show what it would add, and keep the choice."""
+    actions = storage.actions()
+    lines = coming[coming["color"] != NEW_COLOR]
+    short = coming["target"].sum() - coming["plan"].sum()
+    if short > 0:
+        st.markdown(f"#### How will you sell the extra {short:,.0f}?")
+    elif not actions:
+        return
+    else:
+        st.markdown("#### Your actions to sell more")
+    for i, a in enumerate(actions):
+        text, button = st.columns([6, 1], vertical_alignment="center")
+        text.markdown(describe(a))
+        if button.button("Remove", key=f"remove_{i}_{len(actions)}", width="stretch"):
+            keep_actions(actions[:i] + actions[i + 1:])
+    if lines.empty:
+        st.caption("Pick one of your existing products, or all rows, to add an action.")
+        return
+    with st.expander("Add an action", expanded=short > 0 and not actions):
+        version = st.session_state.get("action_version", 0)
+        kind = KINDS[st.segmented_control("What will you do?", list(KINDS), default="Campaign or promotion",
+                                          required=True, key=f"kind_{version}")]
+        weeks = list(lines["week"].drop_duplicates())
+        a, b = st.columns(2)
+        start = a.selectbox("First week", weeks, format_func=lambda w: f"{w.day} {w:%b %Y}", key=f"start_{version}",
+                            index=min(1, len(weeks) - 1))
+        n = b.number_input("For how many weeks", 1, 26 if kind != "campaign" else 8, 2 if kind == "campaign" else 8,
+                           key=f"weeks_{kind}_{version}")
+        action = {"kind": kind, "start": f"{start:%Y-%m-%d}", "weeks": int(n)}
+        if kind == "new":
+            action |= new_item_form(version, short, coming)
+        else:
+            during = lines[(lines["week"] >= start) & (lines["week"] < start + n * outlook.WEEK)]
+            plan = during["plan"].sum()
+            if short > 0 and plan > 0:
+                st.caption(f"To close the gap alone, sales of {name} must reach **× {1 + short / plan:.2f}** on average "
+                           "in these weeks.")
+            action |= {"keys": sorted(lines["key"].unique()), "label": name.removesuffix(" added up")}
+            action |= (campaign_form if kind == "campaign" else layout_form)(version, action, campaigns, log)
+        ready = bool(action["name"]) and (kind != "new" or (action["sales"] > 0 and action["units"] > 0)) \
+            and not (kind != "new" and action["impact"] == 1 and action.get("facing", 1) == 1)
+        if ready:
+            preview(trial(action) - now)
+        if st.button("Add to the plan", type="primary", disabled=not ready, key=f"add_{version}"):
+            keep_actions([*actions, action])
+
+
+def preview(extra: pd.Series) -> None:
+    demand, sales = round(extra["plan"]), round(extra["sales"])
+    text = f"Adds **{demand:,} expected demand** and **{sales:,} sales you can make** in the period."
+    if demand > sales:
+        text += f" The other {demand - sales:,} can't be sold because the stock runs out."
+    st.markdown(("🟢 " if sales >= demand > 0 else "🟡 ") + text)
+
+
+def new_item_form(version: int, short: float, coming: pd.DataFrame) -> dict:
+    a, b, c = st.columns(3)
+    name = a.text_input("Name of the new item", key=f"new_name_{version}").strip()
+    sales = b.number_input("Extra sales a week, all stores", 0, step=10, key=f"new_sales_{version}",
+                           help="Leave out sales it would take from your other items")
+    units = c.number_input("Units you will buy", 0, step=50, key=f"new_units_{version}",
+                           help="They must be at the DC the week before the first week")
+    taken = set(coming["style"]) | set(storage.load("lines")["style"]) | {x["name"] for x in storage.actions()}
+    if name in taken:
+        st.error("There is already an item or action with this name.")
+        name = ""
+    st.caption("A new item gets its own row in the stock situation, and counts in the total of all rows.")
+    return {"name": name, "sales": int(sales), "units": int(units)}
+
+
+def campaign_form(version: int, action: dict, campaigns: pd.DataFrame, log: pd.DataFrame) -> dict:
+    a, b, c = st.columns(3)
+    kinds, groups = sorted(campaigns["type"].dropna().unique()), sorted(campaigns["category"].dropna().unique())
+    kind = a.selectbox("Type", kinds, key=f"camp_type_{version}", accept_new_options=True)
+    group = b.selectbox("Category", groups, key=f"camp_category_{version}")
+    discount = c.number_input("Discount %", 0, 90, 0, step=5, key=f"camp_discount_{version}")
+    cfg = load_yaml("plan.yaml")["campaigns"]
+    e = estimate_uplift({"type": kind, "category": group, "discount": discount / 100, "days": 7 * action["weeks"],
+                         "month": pd.Timestamp(action["start"]).month}, log, cfg)
+    if e.source == "none":
+        st.caption("No similar campaign has been measured, so type the impact you expect.")
+    else:
+        st.caption(f"Similar campaigns reached × {e.uplift:.2f} in week 1 ({', '.join(e.matches['campaign_id'])}, from "
+                   f"× {e.low:.2f} to × {e.high:.2f}). You can type your own.")
+    impact = st.number_input("Impact in week 1, × normal sales", 0.0, 30.0, round(float(e.uplift), 2), step=0.1,
+                             key=f"camp_impact_{version}_{e.uplift:.4f}",
+                             help=f"After week 1, {cfg['fade']:.0%} of the extra sales stay each week")
+    return {"name": kind or "", "impact": float(impact), "fade": cfg["fade"], "discount": discount / 100}
+
+
+def layout_form(version: int, action: dict, campaigns, log) -> dict:
+    a, b = st.columns(2)
+    facing = a.number_input("Change in facing %", -90, 500, 50, step=10, key=f"layout_facing_{version}",
+                            help="More units on the shelf raises target stock, and so ship QTY")
+    lift = b.number_input("Extra sales you expect %", -90, 500, 0, step=5, key=f"layout_lift_{version}")
+    st.caption("The app has no measured layout changes, so the extra sales are your own estimate."
+               + (" At 0% the stores hold more stock but sell the same." if lift == 0 else ""))
+    return {"name": "Store layout", "impact": 1 + lift / 100, "facing": 1 + facing / 100}
+
+
+def describe(a: dict) -> str:
+    """One saved action in words."""
+    first, end = pd.Timestamp(a["start"]), pd.Timestamp(a["start"]) + (a["weeks"] - 1) * outlook.WEEK
+    when = f"week of {first.day} {first:%b}" + (f" to {end.day} {end:%b}" if a["weeks"] > 1 else "")
+    safe = lambda x: "".join("\\" + c if c in "\\`*_[]<>$#~:" else c for c in str(x))
+    if a["kind"] == "new":
+        return (f"**New item: {safe(a['name'])}**, {when}: {a['sales']:,} a week, {a['units']:,} units bought. "
+                "Once it is in the stores, add it on the Data page and remove it here")
+    if a["kind"] == "campaign":
+        off = f", {a['discount']:.0%} off" if a.get("discount") else ""
+        return (f"**Campaign: {safe(a['name'])}**{off}, {when}, on {safe(a['label'])}: × {a['impact']:.2f} in week 1. "
+                "Once it is in the campaign sheet and on the Data page, remove it here so it doesn't count twice")
+    return (f"**Store layout**, {when}, on {safe(a['label'])}: facing {a['facing'] - 1:+.0%}, "
+            f"sales {a['impact'] - 1:+.0%}")
+
+
+def keep_actions(actions: list[dict]) -> None:
+    storage.save_actions(actions)
+    st.session_state["action_version"] = st.session_state.get("action_version", 0) + 1
+    next_targets()
+    st.rerun()
 
 
 # --- Charts --------------------------------------------------------------------
@@ -331,7 +483,7 @@ def how(mine: pd.DataFrame, end) -> None:
     one = mine["key"].nunique() == 1
     with st.expander("How the sales you can make are calculated", expanded=one):
         st.markdown(
-            "1. **Expected demand** = normal sales × week change × price × campaign. The first week is the plan on the "
+            "1. **Expected demand** = normal sales × week change × price × campaign × your actions. The first week is the plan on the "
             "Allocation Recommendation page. Each later week starts from the normal sales of the week before, and the "
             "week change is how trend × holiday moves from one week to the next.\n"
             "2. **Delivered** = what the engine would send that week: target stock (expected demand + buffer + facing) − "
@@ -341,6 +493,6 @@ def how(mine: pd.DataFrame, end) -> None:
         keys = list(mine["key"].unique())
         line = keys[0] if one else st.selectbox("Show the numbers of one store line", keys)
         table = outlook.working(mine[mine["key"] == line], end)
-        digits = {"Normal sales": 1, "× week change": 2, "× price": 2, "× campaign": 2}
+        digits = {"Normal sales": 1, "× week change": 2, "× price": 2, "× your action": 2, "× campaign": 2}
         st.dataframe(table, hide_index=True, width="stretch", column_config={
             c: st.column_config.NumberColumn(c, format=f"%.{digits.get(c, 0)}f") for c in table.columns[1:]})

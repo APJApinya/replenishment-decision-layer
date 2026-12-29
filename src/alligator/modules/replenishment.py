@@ -55,7 +55,7 @@ def the_plan():
     try:
         campaigns, log = storage.load_campaigns()
         lines = planning.calculate(storage.load("lines"), campaigns, log,
-                                   storage.load("plan_history"), week)
+                                   storage.load("plan_history"), week, actions=storage.actions())
     except ValueError as e:
         st.error(f"Can't calculate the plan: {e}")
         st.stop()
@@ -273,7 +273,8 @@ def table_changed(name: str, week: str, shown: pd.DataFrame) -> None:
 def settle(week: str, edits: dict, touched: list[str]) -> dict:
     """Lower a typed ship QTY to what the DC has left, once, and say so."""
     campaigns, log = storage.load_campaigns()
-    plan = planning.calculate(storage.load("lines"), campaigns, log, storage.load("plan_history"), week)
+    plan = planning.calculate(storage.load("lines"), campaigns, log, storage.load("plan_history"), week,
+                              actions=storage.actions())
     df, warnings = planning.apply_edits(plan, edits)
     ship, system = df.set_index("key")["ship"], df.set_index("key")["system_ship"]
     for k in touched:
