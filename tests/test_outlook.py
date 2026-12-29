@@ -393,3 +393,14 @@ def test_the_other_choices_open(kind):
         at.run()
         next(b for b in at.button if b.label == "Add to the plan").click().run()
         assert not at.exception and storage.actions()[0]["units"] == 900
+
+
+def test_the_pages_work_when_no_line_has_a_campaign():
+    lines = storage.load("lines").assign(campaign_id=pd.NA)
+    storage.save("lines", lines)
+    plan = _with([], 3, lines=storage.load("lines"))[1]
+    assert (plan["uplift_source"] == "").all() and (plan["campaign_uplift"] == 1).all()
+    assert not _open().exception
+    from streamlit.testing.v1 import AppTest
+    app = AppTest.from_file(str(storage.ROOT / "src/alligator/app.py"), default_timeout=30).run()
+    assert not app.exception
