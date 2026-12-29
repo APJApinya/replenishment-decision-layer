@@ -69,6 +69,17 @@ def save_edits(week: str, changes: dict) -> None:
            json.dumps({**_read_json("edits.json"), week: changes}, indent=2, ensure_ascii=False))
 
 
+def revised(name: str) -> dict:
+    """What the user typed over the suggestions, by week start:
+    `targets` {week: {line key: units}} or `factors` {week: {"trend": x, "holiday": x}}."""
+    return _read_json(f"{name}.json")
+
+
+def save_revised(name: str, changes: dict) -> None:
+    _write(folder() / f"{name}.json",
+           json.dumps({w: v for w, v in changes.items() if v}, indent=2, ensure_ascii=False))
+
+
 # --- Lines and plan history -------------------------------------------------
 
 def check_lines(raw: pd.DataFrame) -> pd.DataFrame:
@@ -77,7 +88,8 @@ def check_lines(raw: pd.DataFrame) -> pd.DataFrame:
     if missing:
         raise ValueError(f"columns missing: {', '.join(missing)}")
     df = raw[LINE_COLUMNS].copy()
-    for c in LINE + ["item_type", "campaign_id"]:
+    df["later_campaigns"] = raw.get("later_campaigns", pd.Series(pd.NA, index=raw.index))    # added later: optional
+    for c in LINE + ["item_type", "campaign_id", "later_campaigns"]:
         df[c] = df[c].astype("string").str.strip().replace("", pd.NA)
     df = df.dropna(how="all").reset_index(drop=True)
     if df.empty:
@@ -114,6 +126,17 @@ def check_history(raw: pd.DataFrame) -> pd.DataFrame:
     if out.isna().any(axis=None) or (out < 0).any(axis=None):
         raise ValueError("the plan history can only hold numbers of 0 or more")
     return out.astype(float).reset_index(drop=True)
+
+
+def check_holidays(raw: pd.DataFrame) -> pd.DataFrame:
+    if not {"date", "holiday"} <= set(raw.columns):
+        raise ValueError("the holiday list needs the columns date and holiday")
+    df = raw[["date", "holiday"]].astype("string").apply(lambda c: c.str.strip().replace("", pd.NA))
+    df = df.dropna(how="all").reset_index(drop=True)
+    if df.isna().any(axis=None):
+        raise ValueError(f"row {df.isna().any(axis=1).idxmax() + 1}: a holiday needs a date and a name")
+    df["date"] = df["date"].map(week_start).astype("string")
+    return df.sort_values("date", kind="stable").reset_index(drop=True)
 
 
 def _dated(name: str, keys: list[str], numbers: dict, signed: tuple = ()):
@@ -154,8 +177,9 @@ CHECKS = {
     "weekly_sales": _dated("line", LINE, {"sales": None, "plan": NAN, "received": NAN, "stock_end": NAN},
                            signed=("sales",)),
     "dc_arrivals": _dated("arrival", ["style", "color"], {"units": None}),
-    "week_targets": _dated("week", [], {"target_growth": None}, signed=("target_growth",))}
-OUTLOOK = ("weekly_sales", "dc_arrivals", "week_targets")       # may be empty
+    "holidays": check_holidays}
+OUTLOOK = ("weekly_sales", "dc_arrivals")       # may be empty
+HOLIDAYS = ROOT / "config" / "thai_holidays.csv"        # real dates, not an example
 
 
 def _own(name: str) -> bool:
@@ -177,11 +201,14 @@ def load(name: str) -> pd.DataFrame:
     """The user's own table, the example, or an empty table (only for OUTLOOK)."""
     if not _own(name) and not is_example(name):
         return CHECKS[name](read_table(EXAMPLE / f"{name}.csv").head(0))
+    if name == "holidays" and not _own(name):
+        return CHECKS[name](read_table(HOLIDAYS))
     return CHECKS[name](read_table((folder() if _own(name) else EXAMPLE) / f"{name}.csv"))
 
 
 def read_table(path) -> pd.DataFrame:
-    text = {c: "string" for c in LINE + ["item_type", "campaign_id", "week"]}
+    text = {c: "string" for c in LINE + ["item_type", "campaign_id", "later_campaigns", "week",
+                                         "date", "holiday"]}
     return pd.read_csv(read_text(path), dtype=text).dropna(how="all")
 
 

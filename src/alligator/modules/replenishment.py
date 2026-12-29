@@ -409,8 +409,8 @@ def upload_campaigns() -> None:
 
 def data_page() -> None:
     st.title("Data")
-    lines, weekly, arrivals, targets, history = st.tabs(
-        ["Stock and sales", "Weekly sales", "DC arrivals", "Weekly targets", "Plan history"])
+    lines, weekly, arrivals, holidays, history = st.tabs(
+        ["Stock and sales", "Weekly sales", "DC arrivals", "Thai holidays", "Plan history"])
     with lines:
         st.caption("One row per store, product and color. Changes count after you press Save.")
         try:
@@ -422,6 +422,10 @@ def data_page() -> None:
         edit_table("lines", table, {
             "campaign_id": st.column_config.SelectboxColumn(
                 "campaign_id", options=ids, help="The campaigns in the campaign sheet. Leave empty for none"),
+            "later_campaigns": st.column_config.TextColumn(
+                "later_campaigns", help="Campaigns that start in a coming week, for the Weekly Sales Plan page. "
+                "Campaign IDs with a comma between them, such as C5, C6. Move one to campaign_id in the week "
+                "it starts"),
             "item_type": st.column_config.SelectboxColumn("item_type", options=["core", "seasonal"],
                                                           help="Decides how many weeks the buffer covers"),
             "sales_before_campaign": st.column_config.NumberColumn(
@@ -446,11 +450,12 @@ def data_page() -> None:
         st.caption("Units still to reach the DC, per color. They can go to stores from the week after. "
                    "Leave out what `warehouse_units` already counts.")
         edit_table("dc_arrivals", storage.load("dc_arrivals"), {"week": week})
-    with targets:
-        st.caption("Target for coming weeks against the week before, without campaigns: 0.1 = +10%, "
-                   "-0.1 = −10%. Weeks you leave out count as no change. The week on the Allocation page "
-                   "uses `target_growth` on the Stock and sales tab instead.")
-        edit_table("week_targets", storage.load("week_targets"), {"week": week})
+    with holidays:
+        st.caption("Used to suggest weekly targets. The list holds the national holidays of 2025 to 2027, their "
+                   "substitute days, and Chinese New Year. Add your own days, or remove the ones that don't matter "
+                   "for your stores. Use the same name every year, so the effect can be measured from last year.")
+        edit_table("holidays", storage.load("holidays"), {
+            "date": st.column_config.TextColumn("date", help="YYYY-MM-DD")})
     with history:
         st.caption("Past weekly plans and what really sold. The buffer comes from the difference. "
                    "Below 30 weeks of about the same size, the engine uses a formula instead.")
@@ -458,7 +463,7 @@ def data_page() -> None:
 
 
 def edit_table(name: str, table: pd.DataFrame, config: dict) -> None:
-    if storage.is_example(name):
+    if name != "holidays" and storage.is_example(name):
         st.info("These are invented example numbers. Edit them, or upload your own file.")
     version = st.session_state.get(f"{name}_version", 0)
 
@@ -494,8 +499,9 @@ def edit_table(name: str, table: pd.DataFrame, config: dict) -> None:
             finally:
                 trial.unlink(missing_ok=True)
         if not storage.is_example(name):
-            sure = st.checkbox("Delete my table and use the example", key=f"{name}_sure_{version}")
-            if st.button("Go back to the example", key=f"{name}_example", disabled=not sure):
+            sure = st.checkbox("Delete my table and use the "
+                               + ("built-in list" if name == "holidays" else "example"), key=f"{name}_sure_{version}")
+            if st.button("Go back to the " + ("built-in list" if name == "holidays" else "example"), key=f"{name}_example", disabled=not sure):
                 storage.back_to_example(name)
                 st.session_state[f"{name}_version"] = version + 1
                 st.rerun()

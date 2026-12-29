@@ -26,34 +26,52 @@ computer can open it, so there is no login.
   number came from.
 - "Group rows by" adds the lines up like a pivot table.
 
-**Weekly Sales Plan.** The sales trend and stock over the weeks you pick, past and coming. A first
-version in the style of Uniqlo's Hanbai Keikaku. We had no copy of that format, so the rows and
-their order follow the usual weekly sales and stock grid and are open to change.
+**Weekly Sales Plan.** Weekly targets, the sales trend and stock over the weeks you pick, past and
+coming, in the style of Uniqlo's Hanbai Keikaku. We had no copy of that format, so the rows and their
+order follow the usual weekly sales and stock grid and are open to change.
 
-- *Stock situation*: one row per line, worst first. **Running out** = the store can't sell its full
-  plan in at least one week. **Getting low** = no lost sales, but the DC is empty and can't fill the
-  store to target stock. **Enough** = neither. Tick a row to see only that line below.
-- *Sales trend and stock*: actual, forecast, plan and last year. The gap between the plan and the
-  forecast is lost sales.
-- *Weekly sales plan*: weeks across; sales, store stock and DC stock down. Coming weeks are blue.
+- *Stock situation*: by product and color, by product, or by store. **Running out** = a store can't
+  sell its full demand in at least one week. **Getting low** = no lost sales, but the DC is empty and
+  can't fill a store to target stock. **Enough** = neither. Tick a row to see only that one below.
+- *Sales target by week*: a suggested target for each week. Type over any week, or enter a total and
+  split it over the weeks. The page shows the sales you can make against it, and how much of the gap
+  comes from empty stock and how much from a target above expected demand. A target for several lines
+  is shared between them by their targets so far. Targets are kept per store, product and color.
+- *Sales trend and stock*, and the *Weekly sales plan* grid with weeks across. Coming weeks are blue.
 
-How the coming weeks are worked out (`src/rdl/outlook.py`): the first week is the Allocation page,
-with your edits. After that the weekly plan runs again for each week, from the stock the week before
-left. The DC refills every store to target stock each week while it has units. What it assumes:
+How the suggested target (= expected demand) is built (`src/rdl/targets.py`, settings in `config/plan.yaml`):
 
-- Normal sales stay level unless you enter a weekly target. Last year is shown but not used.
+- **Trend**: half of last year's movement over the same weeks, all products together. On the M5 data,
+  8 weeks ahead, half gave an error of 21.6%, all of it 21.7% and no trend 22.2%. Without last-year
+  sales: the trend of the last 8 weeks, fading. Extending each item's own recent trend was worse than
+  no trend (24.4%), so the app does not do that. M5 is not fashion, so check this on your own sales.
+- **Thai holidays**: last year's sales in the same holiday week against the ordinary weeks around it.
+  Songkran, New Year and Chinese New Year also count the shopping week before. Effects under 5% are
+  ignored. A campaign in that week last year is in the number too. The dates are in
+  `config/thai_holidays.csv` (2025 to 2027) and can be changed on the Data page.
+- **Campaigns**: the campaign sheet's impact in the dates each campaign runs. `campaign_id` is the
+  campaign of this week; put coming ones in `later_campaigns`. One campaign per line counts at a time.
+- Trend and holiday can be typed over, per week, for all products. The first week always comes from
+  the Allocation page.
+
+How the sales you can make are worked out (`src/rdl/outlook.py`): the first week is the Allocation
+page, with your edits. After that the weekly plan runs again for each week, from the stock the week
+before left. The DC refills every store to target stock each week while it has units. What it assumes:
+
+- A sales target is a goal. It does not change expected demand or what the DC ships.
 - `price_factor` and `buffer_override` stay the same in every week.
-- Only the campaign on the line counts, so a later campaign on the same line is not seen.
 - Units reaching the DC can go to stores from the week after. Every store is refilled weekly.
 - Sales don't slow down when some sizes run out before others, so real sales can be lower.
+
+Not in it yet: the weather forecast.
 
 **Campaigns.** Each campaign's impact by week, as the calculation uses it, with the button that
 opens the Google Sheet and the steps to connect it.
 
-**Data.** Stock and sales, weekly sales, DC arrivals, weekly targets and plan history: edit in the table, or download and upload a CSV.
+**Data.** Stock and sales, weekly sales, DC arrivals, Thai holidays and plan history: edit in the table, or download and upload a CSV.
 
 It starts with the invented numbers in `examples/weekly_plan/`. Once your stock table has items of
-your own, the example weekly sales, arrivals and targets are no longer used.
+your own, the example weekly sales and arrivals are no longer used.
 
 ## The campaign Google Sheet
 

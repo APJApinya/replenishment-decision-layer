@@ -34,7 +34,11 @@ def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, l
         for r in arrivals.to_dict("records"):
             k = (parse_date(r["week"]), r["style"], r["color"])
             came[k] = came.get(k, 0) + r["units"]
-    growth = {parse_date(k): v for k, v in (growth or {}).items()}
+    growth = {pd.Timestamp(k): v for k, v in (growth or {}).items()}
+
+    later = lines["later_campaigns"] if "later_campaigns" in lines else pd.Series("", index=lines.index)
+    choices = [campaign_list(a, b) for a, b in zip(lines["campaign_id"], later.fillna(""))]
+    dates = campaigns.set_index("campaign_id")[["start", "end"]].to_dict("index")
 
     stock, dc = lines["stock_now"].astype(float), lines["warehouse_units"].astype(float)
     plan, normal, up = first, first["normal"], first["target_growth"]
@@ -45,6 +49,7 @@ def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, l
             up = pd.Series(float(growth.get(at, 0)), index=lines.index)
             # `normal` has no campaign or missing sizes in it, so it goes in as sales before a campaign.
             plan = plan_lines(lines.assign(
+                campaign_id=pd.Series([running(c, dates, at) for c in choices], index=lines.index, dtype="string"),
                 last_week_sales=normal, sales_before_campaign=normal, sizes_in_stock=1.0,
                 target_growth=up, stock_now=stock, on_order=0.0, warehouse_units=dc),
                 campaigns, log, history, f"{at:%Y-%m-%d}", settings)
@@ -62,3 +67,16 @@ def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, l
             dc_arrivals=arriving, dc_closing=dc))
         stock, normal = closing, normal * (1 + up)
     return pd.concat(out, ignore_index=True)[COLUMNS]
+
+
+def campaign_list(first, later: str = "") -> list[str]:
+    """This week's campaign and the later ones ("C5, C6") as one list."""
+    return [c for c in [None if pd.isna(first) else first, *(x.strip() for x in later.split(","))] if c]
+
+
+def running(choices: list[str], dates: dict, week):
+    """The first campaign in the list with days in this week. One campaign counts at a time."""
+    for c in choices:
+        if c in dates and dates[c]["start"] < week + pd.Timedelta(days=7) and dates[c]["end"] >= week:
+            return c
+    return pd.NA
