@@ -92,7 +92,11 @@ def recommendation() -> None:
         st.warning(f"No impact entered and no similar past campaign for {', '.join(unknown)}. "
                    "It counts as × 1 until you enter a Week 1 impact in the sheet.")
 
-    tiles(df)
+    masks = tile_masks(df)
+    tiles({"ship": ("Lines to ship", masks["ship"].sum()), "units": ("Units to ship", df["ship"].sum()),
+           "short": ("Lines short at DC", masks["short"].sum()),
+           "campaign": ("Lines on campaign", masks["campaign"].sum()),
+           "edited": ("Manual edits", masks["edited"].sum())})
     df, by = filters(df)
     if by:
         grouped_table(df, by)
@@ -101,24 +105,19 @@ def recommendation() -> None:
         show_working(df, campaigns, log, week)
 
 
-def tiles(df: pd.DataFrame) -> None:
-    masks = tile_masks(df)
-    content = {
-        "ship": ("Lines to ship", masks["ship"].sum()), "units": ("Units to ship", df["ship"].sum()),
-        "short": ("Lines short at DC", masks["short"].sum()),
-        "campaign": ("Lines on campaign", masks["campaign"].sum()),
-        "edited": ("Manual edits", masks["edited"].sum())}
-    on = st.session_state.get("tile")
+def tiles(content: dict, chosen: str = "tile") -> None:
+    """Boxes {key: (label, value)} that filter the table. `chosen` is where the pick is kept."""
+    on = st.session_state.get(chosen)
     with st.container(key="tiles"):
         for col, (k, (label, value)) in zip(st.columns(len(content)), content.items()):
             with col.container(key=f"tile_{k}" + ("_on" if on == k else "")):
-                st.button(f"{label}  \n**{value:,.0f}**", key=f"button_{k}", on_click=pick_tile, args=[k],
+                st.button(f"{label}  \n**{value:,.0f}**", key=f"button_{k}", on_click=pick_tile, args=[k, chosen],
                           width="stretch",
                           help="Click to show only these lines. Click again to show all.")
 
 
-def pick_tile(k: str) -> None:
-    st.session_state["tile"] = None if st.session_state.get("tile") == k else k
+def pick_tile(k: str, chosen: str) -> None:
+    st.session_state[chosen] = None if st.session_state.get(chosen) == k else k
 
 
 def tile_masks(df: pd.DataFrame) -> dict:
@@ -410,7 +409,8 @@ def upload_campaigns() -> None:
 
 def data_page() -> None:
     st.title("Data")
-    lines, history = st.tabs(["Stock and sales", "Plan history"])
+    lines, weekly, arrivals, targets, history = st.tabs(
+        ["Stock and sales", "Weekly sales", "DC arrivals", "Weekly targets", "Plan history"])
     with lines:
         st.caption("One row per store, product and color. Changes count after you press Save.")
         try:
@@ -436,6 +436,21 @@ def data_page() -> None:
             "warehouse_units": st.column_config.NumberColumn(
                 "warehouse_units", help="DC stock of this color, the same on every store's row"),
             "on_order": st.column_config.NumberColumn("on_order", help="On the way to the store")})
+    week = st.column_config.TextColumn("week", help="First day of the week, YYYY-MM-DD")
+    with weekly:
+        st.caption("What each line sold in past weeks, for the Weekly Sales Plan page. `sales` is needed; "
+                   "`plan`, `received` and `stock_end` (stock at the end of the week) can be empty. "
+                   "Rows from last year fill the last-year comparison.")
+        edit_table("weekly_sales", storage.load("weekly_sales"), {"week": week})
+    with arrivals:
+        st.caption("Units still to reach the DC, per color. They can go to stores from the week after. "
+                   "Leave out what `warehouse_units` already counts.")
+        edit_table("dc_arrivals", storage.load("dc_arrivals"), {"week": week})
+    with targets:
+        st.caption("Target for coming weeks against the week before, without campaigns: 0.1 = +10%, "
+                   "-0.1 = −10%. Weeks you leave out count as no change. The week on the Allocation page "
+                   "uses `target_growth` on the Stock and sales tab instead.")
+        edit_table("week_targets", storage.load("week_targets"), {"week": week})
     with history:
         st.caption("Past weekly plans and what really sold. The buffer comes from the difference. "
                    "Below 30 weeks of about the same size, the engine uses a formula instead.")
@@ -486,9 +501,15 @@ def edit_table(name: str, table: pd.DataFrame, config: dict) -> None:
                 st.rerun()
 
 
+def sales_plan() -> None:
+    from alligator.modules import sales_plan as page       # it uses the helpers above
+    page.show()
+
+
 PAGES = [
     dict(page=recommendation, title="Allocation Recommendation", icon=":material/local_shipping:",
          url_path="allocation", default=True),
+    dict(page=sales_plan, title="Weekly Sales Plan", icon=":material/trending_up:", url_path="sales-plan"),
     dict(page=campaigns_page, title="Campaigns", icon=":material/campaign:", url_path="campaigns"),
     dict(page=data_page, title="Data", icon=":material/inventory_2:", url_path="data"),
 ]

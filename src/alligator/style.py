@@ -6,7 +6,7 @@ LOGO = """<svg xmlns="http://www.w3.org/2000/svg" width="190" height="32" viewBo
  fill="#1a1a1a">Alligator project</text></svg>"""
 
 TILES = {"ship": "#dbeafe", "units": "#dcfce7", "campaign": "#ede9fe", "short": "#fee2e2",
-         "edited": "#fef3c7"}
+         "edited": "#fef3c7", "out": "#fee2e2", "low": "#fef3c7", "enough": "#dcfce7"}
 
 CSS = """<style>
 .stApp, header[data-testid="stHeader"] {background: #f2f2f2 !important}
@@ -37,5 +37,19 @@ div[data-testid="stLayoutWrapper"]:has(> .st-key-tiles), .st-key-tiles_wrap
     f".st-key-tile_{k}_on button {{background: {c} !important; border: 2px solid #1a1a1a}}"
     for k, c in TILES.items()) + """
 .st-key-reset button {background: #e5e5e5}
+/* Weekly sales plan: weeks across, coming weeks shaded, first column stays in view. */
+.hk {overflow-x: auto; background: #fff; border: 1px solid #1a1a1a; border-radius: 8px}
+.hk table {border-collapse: separate; border-spacing: 0; font-size: .82rem; width: 100%; margin: 0;
+  font-variant-numeric: tabular-nums}
+.hk th, .hk td {padding: .3rem .6rem; text-align: right; white-space: nowrap; border: 0;
+  border-bottom: 1px solid #e7e7e7; color: #1a1a1a; font-weight: 400}
+.hk th:first-child {position: sticky; left: 0; background: #fff; text-align: left; z-index: 1;
+  border-right: 1px solid #c2c2c2}
+.hk thead th {font-weight: 700}
+.hk small {color: #666; font-weight: 400}
+.hk .f {background: #eef5fd}
+.hk .b th, .hk .b td {font-weight: 700}
+.hk .s th, .hk .s td {background: #f2f2f2; font-weight: 700}
+.hk td.bad {background: #fee2e2; font-weight: 700}
 .st-key-card {background: #fff; border-radius: 16px; padding: 1.2rem 1.4rem}
 </style>"""

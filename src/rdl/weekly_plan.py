@@ -132,6 +132,7 @@ def plan_lines(lines: pd.DataFrame, campaigns: pd.DataFrame, log: pd.DataFrame,
     out["base_sales"] = out["sales_before_campaign"].fillna(out["last_week_sales"])
     lift = out["last_week_uplift"].where(~known, 1.0)
     in_stock = out["sizes_in_stock"].where(~known, 1.0)
+    out["normal"] = normal_sales(out["base_sales"], in_stock, lift, cfg["max_inventory_factor"])
     out["plan"] = np.round(weekly_plan(
         out["base_sales"], 1 + out["target_growth"], out["price_factor"],
         out["campaign_uplift"], in_stock, lift,

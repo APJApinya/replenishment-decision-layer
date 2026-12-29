@@ -26,12 +26,34 @@ computer can open it, so there is no login.
   number came from.
 - "Group rows by" adds the lines up like a pivot table.
 
+**Weekly Sales Plan.** The sales trend and stock over the weeks you pick, past and coming. A first
+version in the style of Uniqlo's Hanbai Keikaku. We had no copy of that format, so the rows and
+their order follow the usual weekly sales and stock grid and are open to change.
+
+- *Stock situation*: one row per line, worst first. **Running out** = the store can't sell its full
+  plan in at least one week. **Getting low** = no lost sales, but the DC is empty and can't fill the
+  store to target stock. **Enough** = neither. Tick a row to see only that line below.
+- *Sales trend and stock*: actual, forecast, plan and last year. The gap between the plan and the
+  forecast is lost sales.
+- *Weekly sales plan*: weeks across; sales, store stock and DC stock down. Coming weeks are blue.
+
+How the coming weeks are worked out (`src/rdl/outlook.py`): the first week is the Allocation page,
+with your edits. After that the weekly plan runs again for each week, from the stock the week before
+left. The DC refills every store to target stock each week while it has units. What it assumes:
+
+- Normal sales stay level unless you enter a weekly target. Last year is shown but not used.
+- `price_factor` and `buffer_override` stay the same in every week.
+- Only the campaign on the line counts, so a later campaign on the same line is not seen.
+- Units reaching the DC can go to stores from the week after. Every store is refilled weekly.
+- Sales don't slow down when some sizes run out before others, so real sales can be lower.
+
 **Campaigns.** Each campaign's impact by week, as the calculation uses it, with the button that
 opens the Google Sheet and the steps to connect it.
 
-**Data.** Stock, sales and plan history: edit in the table, or download and upload a CSV.
+**Data.** Stock and sales, weekly sales, DC arrivals, weekly targets and plan history: edit in the table, or download and upload a CSV.
 
-It starts with the invented numbers in `examples/weekly_plan/`.
+It starts with the invented numbers in `examples/weekly_plan/`. Once your stock table has items of
+your own, the example weekly sales, arrivals and targets are no longer used.
 
 ## The campaign Google Sheet
 
@@ -58,8 +80,9 @@ The engine (`src/rdl/`) knows nothing about the interface (`src/alligator/`).
 |---|---|
 | `app.py` | The shell: logo, menu, look |
 | `modules/__init__.py` | The list of modules in the menu |
-| `modules/replenishment.py` | The three pages above |
+| `modules/replenishment.py`, `modules/sales_plan.py` | The pages above |
 | `planning.py` | Runs the engine, applies edits, builds the steps shown |
+| `outlook.py` | Past and coming weeks side by side, the stock situation, the weekly grid |
 | `google_sheet.py` | Reads the sheet |
 | `storage.py` | Files in `data/alligator/`, and checks on what is entered |
 

@@ -26,3 +26,6 @@ rdl budget --total 8000 --weeks examples/weekly_plan/budget.csv
   ignores them in a download.
 - `plan_history.csv`: past weekly plans and actual sales, for the buffer.
 - `budget.csv`: last year's weekly sales, and the weeks with campaigns in either year.
+- `weekly_sales.csv`, `dc_arrivals.csv`, `week_targets.csv`: only for the Weekly Sales Plan page of
+  the interface. Past weeks per line, units still to reach the DC, and the target for coming weeks
+  against the week before.

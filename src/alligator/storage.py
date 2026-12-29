@@ -116,21 +116,72 @@ def check_history(raw: pd.DataFrame) -> pd.DataFrame:
     return out.astype(float).reset_index(drop=True)
 
 
-CHECKS = {"lines": check_lines, "plan_history": check_history}
+def _dated(name: str, keys: list[str], numbers: dict, signed: tuple = ()):
+    """A check for a table with one row per week and `keys`. `numbers`: what an
+    empty cell means, None = must be filled in. `signed`: may be below 0."""
+    def check(raw: pd.DataFrame) -> pd.DataFrame:
+        missing = [c for c in ["week"] + keys + list(numbers) if c not in raw.columns]
+        if missing:
+            raise ValueError(f"columns missing: {', '.join(missing)}")
+        df = raw[["week"] + keys + list(numbers)].copy()
+        for c in ["week"] + keys:
+            df[c] = df[c].astype("string").str.strip().replace("", pd.NA)
+        df = df.dropna(how="all").reset_index(drop=True)
+        for c in ["week"] + keys:
+            if df[c].isna().any():
+                raise ValueError(f"row {df[c].isna().idxmax() + 1}: {c} is empty")
+        df["week"] = df["week"].map({w: week_start(w) for w in df["week"].unique()}).astype("string")
+        label = df[["week"] + keys].agg(", ".join, axis=1) if len(df) else df["week"]
+        for c, empty in numbers.items():
+            value = pd.to_numeric(df[c], errors="coerce").astype(float)
+            bad = value.isna() & (df[c].notna() | (empty is None))
+            if c not in signed:
+                bad |= value < 0
+            if bad.any():
+                raise ValueError(f"{label[bad.idxmax()]}: check {c}")
+            df[c] = value if empty is None else value.fillna(empty)
+        twice = df.duplicated(["week"] + keys)
+        if twice.any():
+            raise ValueError(f"{label[twice.idxmax()]}: this {name} is there twice")
+        return df
+    return check
+
+
+NAN = float("nan")
+CHECKS = {
+    "lines": check_lines, "plan_history": check_history,
+    # Net sales can be below 0 in a week with more returns than sales.
+    "weekly_sales": _dated("line", LINE, {"sales": None, "plan": NAN, "received": NAN, "stock_end": NAN},
+                           signed=("sales",)),
+    "dc_arrivals": _dated("arrival", ["style", "color"], {"units": None}),
+    "week_targets": _dated("week", [], {"target_growth": None}, signed=("target_growth",))}
+OUTLOOK = ("weekly_sales", "dc_arrivals", "week_targets")       # may be empty
+
+
+def _own(name: str) -> bool:
+    return (folder() / f"{name}.csv").exists()
 
 
 def is_example(name: str) -> bool:
-    return not (folder() / f"{name}.csv").exists()
+    """The invented history and deliveries belong to the invented lines. They are
+    never mixed with a line list that has other items in it."""
+    if _own(name):
+        return False
+    if name not in OUTLOOK or not _own("lines"):
+        return True
+    known = read_table(EXAMPLE / "lines.csv")[LINE].agg(" | ".join, axis=1)
+    return bool(load("lines")[LINE].agg(" | ".join, axis=1).isin(known).all())
 
 
 def load(name: str) -> pd.DataFrame:
-    """`lines` or `plan_history`: the user's own, or the example."""
-    path = (EXAMPLE if is_example(name) else folder()) / f"{name}.csv"
-    return CHECKS[name](read_table(path))
+    """The user's own table, the example, or an empty table (only for OUTLOOK)."""
+    if not _own(name) and not is_example(name):
+        return CHECKS[name](read_table(EXAMPLE / f"{name}.csv").head(0))
+    return CHECKS[name](read_table((folder() if _own(name) else EXAMPLE) / f"{name}.csv"))
 
 
 def read_table(path) -> pd.DataFrame:
-    text = {c: "string" for c in LINE + ["item_type", "campaign_id"]}
+    text = {c: "string" for c in LINE + ["item_type", "campaign_id", "week"]}
     return pd.read_csv(read_text(path), dtype=text).dropna(how="all")
 
 
