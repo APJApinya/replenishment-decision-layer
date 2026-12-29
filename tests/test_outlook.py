@@ -1,8 +1,9 @@
+import numpy as np
 import pandas as pd
 import pytest
 
-from alligator import outlook, planning, storage
-from rdl import targets
+from alligator import items, outlook, planning, receipts, storage
+from rdl import price_effect, targets
 
 WEEK = storage.EXAMPLE_WEEK
 PINK_A, TEE_A, BAG = "Store A | Example tee | Pink", "Store A | Example tee | Black", "Store A | Example bag | Red"
@@ -22,11 +23,20 @@ def _ahead(weeks=9, edits=None, lines=None, growth=None, arrivals=None):
     ahead = outlook.forecast(lines, plan, campaigns, log, history, WEEK, weeks,
                              targets.growth(_factors()) if growth is None else growth,
                              storage.load("dc_arrivals") if arrivals is None else arrivals)
-    return outlook.add_targets(ahead, {}), plan
+    return _priced(outlook.add_targets(ahead, {}), lines), plan
+
+
+def _priced(ahead, lines, typed=None, actions=()):
+    return items.add_prices(ahead, storage.load("items"), lines, storage.load_campaigns()[0], list(actions), typed or {})
+
+
+def _done(weekly=None):
+    done = outlook.past(storage.load("weekly_sales") if weekly is None else weekly, WEEK)
+    return items.add_money(items.with_items(done, storage.load("items")))
 
 
 def _factors(weeks=27, sales=None, typed=None):
-    done = outlook.past(storage.load("weekly_sales") if sales is None else sales, WEEK)
+    done = _done(sales)
     return outlook.factors(done, storage.load("lines"), storage.load_campaigns()[0], storage.load("holidays"),
                            WEEK, weeks, typed or {})
 
@@ -96,7 +106,7 @@ def test_low_means_the_dc_is_empty_not_that_the_planner_sent_less():
 
 def test_weeks_table_matches_the_data():
     weekly = storage.load("weekly_sales")
-    done, (ahead, _) = outlook.past(weekly, WEEK), _ahead(9)
+    done, (ahead, _) = _done(weekly), _ahead(9)
     t = outlook.by_week(done, ahead, ahead, "2027-02-15", "2027-04-19")
     assert len(t) == 10 and list(t["forecast"]) == [False] * 2 + [True] * 8
     lines = storage.load("lines")
@@ -115,11 +125,11 @@ def test_weeks_table_matches_the_data():
 
 def test_a_week_without_data_is_empty_not_zero():
     weekly = storage.load("weekly_sales")
-    done = outlook.past(weekly[weekly["week"] != "2027-02-15"], WEEK)
+    done = _done(weekly[weekly["week"] != "2027-02-15"])
     ahead, _ = _ahead(2)
     t = outlook.by_week(done, ahead, ahead, "2027-02-08", WEEK)
     assert pd.isna(t["sales"].iloc[1]) and pd.isna(t["vs_last_week"].iloc[2])
-    nothing = outlook.past(weekly.head(0), WEEK)
+    nothing = _done(weekly.head(0))
     assert len(outlook.by_week(nothing, ahead, ahead, WEEK, WEEK)) == 1
     assert len(outlook.situation(nothing, ahead, WEEK, WEEK)) == 7
 
@@ -143,7 +153,7 @@ def test_weekly_tables_are_checked_and_examples_stay_with_the_example_lines():
 
 def test_grid_escapes_names():
     ahead, _ = _ahead(2)
-    t = outlook.by_week(outlook.past(storage.load("weekly_sales"), WEEK), ahead, ahead, WEEK, WEEK)
+    t = outlook.by_week(_done(), ahead, ahead, WEEK, WEEK)
     assert "<b>x" not in outlook.grid(t.assign(campaigns="<b>x"))
 
 
@@ -404,3 +414,310 @@ def test_the_pages_work_when_no_line_has_a_campaign():
     from streamlit.testing.v1 import AppTest
     app = AppTest.from_file(str(storage.ROOT / "src/alligator/app.py"), default_timeout=30).run()
     assert not app.exception
+
+
+# --- Item by item: price, factor, stock target ---
+
+TEE_BLACK, JEANS, BAG_RED = "Example tee | Black", "Example jeans | Blue", "Example bag | Red"
+
+
+def _items(typed, weeks=9, lines=None):
+    """The page's own steps, with what the user typed per item."""
+    campaigns, log = storage.load_campaigns()
+    lines, history = storage.load("lines") if lines is None else lines, storage.load("plan_history")
+    actions = items.decisions(typed)
+    plan, _ = planning.apply_edits(planning.calculate(lines, campaigns, log, history, WEEK, actions=actions), {})
+    ahead = outlook.forecast(lines, plan, campaigns, log, history, WEEK, weeks, {}, storage.load("dc_arrivals"),
+                             actions=actions, stock_targets=items.stock_targets(typed))
+    return _priced(outlook.add_targets(ahead, {}), lines, typed), plan
+
+
+def test_the_price_follows_the_campaign_until_it_is_typed():
+    ahead, _ = _items({"2027-03-08": {BAG_RED: {"price": 1000}}})
+    bag = _line(ahead, BAG)
+    # C4 is 30% off until 21 March. The tee's C1 is 10% off for the first week only.
+    assert bag["sell_price"].tolist()[:4] == pytest.approx([903, 1000, 903, 1290])
+    assert _line(ahead, TEE_A)["sell_price"].tolist()[:2] == pytest.approx([351, 390])
+
+
+def test_a_typed_discount_changes_money_and_raises_sales():
+    plain, _ = _items({})
+    typed = {"2027-03-22": {TEE_BLACK: {"price": 195}}}
+    cheap, _ = _items(typed)
+    lift = items.price_effect().lift(0.5, "tops")
+    a, b = _line(plain, TEE_A), _line(cheap, TEE_A)
+    assert lift > 1.5 and b["plan"].iloc[3] == round(a["plan"].iloc[3] * lift, 0)
+    assert b["plan"].drop(3).equals(a["plan"].drop(3)) and b["target"].equals(a["target"])
+    t = outlook.by_week(_done(), cheap[cheap["item"] == TEE_BLACK], cheap, "2027-03-15", "2027-03-22")
+    assert t["discount"].tolist() == pytest.approx([0, 0.5])
+    assert t["gp"].tolist() == pytest.approx([1 - 145 * 1.07 / 390, 1 - 145 * 1.07 / 195])
+    assert t["value"].iloc[1] == t["sales"].iloc[1] * 195
+    # The user's own factor replaces it.
+    typed["2027-03-22"][TEE_BLACK]["factor"] = 1.0
+    assert _items(typed)[0]["plan"].equals(plain["plan"])
+
+
+def test_the_total_margin_is_weighted_by_what_sells():
+    ahead, _ = _items({})
+    t = outlook.by_week(_done(), ahead, ahead, "2027-02-22", WEEK)
+    first = ahead[ahead["week"] == WEEK]
+    value, cost = (first["sales"] * first["sell_price"]).sum(), (first["sales"] * first["cost"]).sum()
+    assert t["gp"].iloc[1] == pytest.approx(1 - 1.07 * cost / value)
+    t["campaigns"] = ""
+    each = outlook.by_item(_done(), ahead, ahead, "2027-02-22", WEEK)
+    assert len(each) == 4 and sum(x["value"].iloc[0] for x in each.values()) == pytest.approx(t["value"].iloc[0])
+    assert each["Example bag, Red"]["discount"].iloc[0] == pytest.approx(0.3)        # last week, from the sales table
+    assert "Example bag, Red" in outlook.grid(t, each) and b"Example bag, Red" in outlook.csv(t, each)
+
+
+def test_an_item_without_a_price_is_left_out_of_the_margin():
+    storage.save("items", storage.load("items").query("style != 'Example bag'"))
+    ahead, _ = _items({})
+    t = outlook.by_week(_done(), ahead, ahead, WEEK, WEEK)
+    known = ahead[(ahead["week"] == WEEK) & (ahead["item"] != BAG_RED)]
+    assert t["value"].iloc[0] == pytest.approx((known["sales"] * known["sell_price"]).sum())
+    at = _open()
+    assert not at.exception and any("No full price for Example bag Red" in w.value for w in at.warning)
+    # A price without a cost: the cost is estimated, and the page says so.
+    prices = storage.load("items")
+    storage.save("items", prices.assign(cost=prices["cost"].where(prices["style"] != "Example jeans")))
+    jeans = _items({})[0].query("style == 'Example jeans'")
+    assert (jeans["cost_value"] == jeans["sales"] * 990 * 0.375).all()
+    assert any("Estimated cost, 37.5% of full price, for Example jeans Blue" in w.value for w in _open().warning)
+
+
+def test_a_sales_factor_moves_one_item_in_one_week():
+    plain, first = _items({})
+    ahead, plan = _items({WEEK: {JEANS: {"factor": 1.5}}, "2027-03-15": {TEE_BLACK: {"factor": 0.5}}})
+    ratio = (ahead["plan"] / plain["plan"]).round(2)
+    moved = ahead.loc[ratio != 1, ["week", "item"]].drop_duplicates()
+    assert set(zip(moved["week"].astype(str).str[:10], moved["item"])) == {(WEEK, JEANS), ("2027-03-15", TEE_BLACK)}
+    jeans = plan["style"] == "Example jeans"                      # and the Allocation page ships for it
+    assert (plan.loc[jeans, "plan"] > first.loc[jeans, "plan"]).all()
+    assert ahead["target"].equals(plain["target"])
+
+
+def test_a_stock_target_is_what_the_dc_ships_up_to():
+    plain, _ = _items({})
+    ahead, _ = _items({"2027-03-15": {BAG_RED: {"stock": 500}, TEE_BLACK: {"stock": 333}}})
+    bag = _line(ahead, BAG)
+    assert bag["target_stock"].iloc[2] == 500 == bag["opening"].iloc[2] + bag["delivered"].iloc[2]
+    tee = ahead[(ahead["item"] == TEE_BLACK) & (ahead["week"] == "2027-03-15")]
+    assert tee["target_stock"].sum() == 333 and (tee["target_stock"] > 0).all()
+    # The DC still limits it, and nothing goes below zero.
+    much, _ = _items({"2027-03-15": {JEANS: {"stock": 5000}}})
+    assert (much["dc_closing"] >= 0).all()
+    assert (much["opening"] + much["delivered"] - much["sales"] == much["closing"]).all()
+    assert plain[plain["week"] < "2027-03-15"].equals(ahead[ahead["week"] < "2027-03-15"])
+
+
+def test_this_weeks_stock_target_becomes_an_allocation_edit():
+    items.revise("stock", {(WEEK, TEE_BLACK): 700, ("2027-03-08", TEE_BLACK): 400}, WEEK)
+    _, plan = _items({})
+    items.claim_stock(WEEK, plan)
+    edits = storage.edits(WEEK)
+    assert sum(e["target"] for e in edits.values()) == 700 and len(edits) == 2
+    assert storage.revised("items") == {"2027-03-08": {TEE_BLACK: {"stock": 400}}}
+    items.revise("stock", {(WEEK, TEE_BLACK): None}, WEEK)
+    assert not storage.edits(WEEK)
+
+
+def test_a_discount_does_not_count_twice_on_a_campaign():
+    # Store B's jeans are on C2 in the first two weeks, store A's are not any more.
+    typed = {"2027-03-08": {JEANS: {"price": 693}}, WEEK: {BAG_RED: {"price": 645}}}
+    found = items.price_factors(typed)
+    assert found[("2027-03-08", JEANS)][1] == ["Store A | Example jeans | Blue"] and (WEEK, BAG_RED) not in found
+
+
+def test_a_discount_last_week_is_not_a_normal_week():
+    weekly = storage.load("weekly_sales")
+    storage.save("lines", storage.load("lines").assign(campaign_id=pd.NA))
+    last = (weekly["week"] == "2027-02-22") & (weekly["style"] == "Example tee") & (weekly["color"] == "Black")
+    weekly.loc[last, "price"] = 312
+    storage.save("weekly_sales", weekly)
+    plan = _items({}, 1, storage.load("lines"))[1].set_index("key")
+    lift = items.price_effect().lift(0.2, "tops")
+    assert plan.loc[TEE_A, "last_boost"] == pytest.approx(lift)
+    assert plan.loc[TEE_A, "plan"] == round(100 / lift * 1.2)
+
+
+def test_a_campaign_on_the_wrong_category_is_named():
+    lines, campaigns = storage.load("lines"), storage.load_campaigns()[0]
+    assert not items.wrong_category(lines, storage.load("items"), campaigns)
+    lines["campaign_id"] = "C4"
+    assert len(items.wrong_category(lines, storage.load("items"), campaigns)) == 3
+
+
+def test_items_and_old_sales_files_are_checked():
+    prices = storage.load("items")
+    for change, says in [(dict(full_price=-1), "check full_price"), (dict(cost="x"), "check cost"),
+                         (dict(style="a", color="b"), "twice"), (dict(color=""), "color is empty")]:
+        with pytest.raises(ValueError, match=says):
+            storage.save("items", prices.assign(**change))
+    storage.save("weekly_sales", storage.load("weekly_sales").drop(columns="price"))
+    assert storage.load("weekly_sales")["price"].isna().all() and not _open().exception
+
+
+@pytest.mark.parametrize("field", ["Sales factor ×", "Stock target", "Sales target"])
+def test_every_item_table_opens(field):
+    at = _open()
+    next(x for x in at.get("button_group") if x.label == "Type here to change").set_value(field).run()
+    assert not at.exception
+
+
+def test_a_campaign_action_can_cover_one_category():
+    at = _open()
+    at.number_input[0].set_value(9000).run()
+    next(b for b in at.button if b.label == "Split over the weeks").click().run()
+    next(m for m in at.multiselect if m.label == "Product categories it covers").set_value(["bottoms"]).run()
+    next(b for b in at.button if b.label == "Add to the plan").click().run()
+    assert not at.exception and storage.actions()[0]["label"] == "bottoms"
+    assert all("jeans" in k for k in storage.actions()[0]["keys"])
+
+
+# --- What a discount does ---
+
+def _history(discounts, base=100, category="tops"):
+    """20 weeks of one item. discounts: {week number: (discount, sales)}."""
+    weeks = pd.date_range("2026-06-01", periods=20, freq="7D")
+    return pd.DataFrame([{"item": "x", "category": category, "week": w, "full_price": 100.0, "stock_end": 50,
+                          "sell_price": 100.0 * (1 - discounts.get(n, (0, 0))[0]),
+                          "sales": discounts[n][1] if n in discounts else base} for n, w in enumerate(weeks)])
+
+
+def _learn(history, **kw):
+    log = storage.load_campaigns()[1]
+    return price_effect.learn([price_effect.discount_weeks(history, **kw)], log.head(0), {})
+
+
+def test_two_times_until_there_is_history_then_the_history_takes_over():
+    assert _learn(_history({})).lift(0.2, "tops") == _learn(_history({})).lift(0.6, "tops") == 2
+    one = _learn(_history({5: (0.2, 150)}))
+    many = _learn(_history({n: (0.2, 150) for n in (2, 5, 8, 11, 14, 17)}))
+    assert 2 > one.lift(0.2, "tops") > many.lift(0.2, "tops") > 1.5
+    assert many.lift(0.2, "tops") == pytest.approx((2 * 2 + 6 * 1.5) / 8)
+    # 20% and 60% off are learned apart, and 60% sells more.
+    both = _learn(_history({**{n: (0.2, 150) for n in (2, 5, 8)}, **{n: (0.6, 400) for n in (11, 14, 17)}}))
+    assert both.lift(0.2, "tops") < 1.8 and both.lift(0.6, "tops") > 2.9
+    assert both.lift(0.04, "tops") == 1 and both.lift(-0.1, "tops") == 1
+
+
+def test_a_deeper_discount_never_sells_less():
+    e = items.price_effect()
+    for c in ("tops", "bottoms", "accessories", "new"):
+        lifts = [e.lift(d, c) for d in np.unique(e.seen["discount"].round(2))]
+        assert lifts == sorted(lifts) and e.lift(0.08, c) <= lifts[0] and e.lift(0.7, c) >= lifts[-1]
+
+
+def test_another_category_counts_less():
+    e = _learn(_history({n: (0.2, 150) for n in (2, 5, 8, 11)}))
+    assert e.lift(0.2, "tops") < e.lift(0.2, "bottoms") < 2
+
+
+def test_sold_out_and_skipped_weeks_teach_nothing():
+    h = _history({5: (0.2, 110), 8: (0.2, 500)})
+    h.loc[5, "stock_end"] = 0
+    assert _learn(h, skip={("x", h["week"][8])}).seen.empty
+
+
+def test_a_new_week_of_sales_updates_what_the_engine_knows():
+    before = items.price_effect()
+    # From the example: four discounts in the sales table, three measured promotions in the sheet.
+    assert before.seen["source"].value_counts().to_dict() == {"sales history": 4, "campaign sheet": 3}
+    weekly = storage.load("weekly_sales")
+    mine = (weekly["week"] == "2027-02-15") & (weekly["style"] == "Example tee") & (weekly["color"] == "Black")
+    weekly.loc[mine, "price"], weekly.loc[mine, "sales"] = 312, weekly.loc[mine, "sales"] * 4
+    storage.save("weekly_sales", weekly)
+    after = items.price_effect()
+    assert len(after.seen) == len(before.seen) + 1 and after.lift(0.2, "tops") > before.lift(0.2, "tops")
+    o = after.overview()
+    assert o["weeks"].sum() == len(after.seen) and all(x >= 0 for x in after.miss())
+
+
+def test_the_page_shows_the_effect_of_a_typed_discount():
+    items.revise("price", {("2027-04-05", TEE_BLACK): 300}, WEEK)
+    at = _open()
+    assert not at.exception and any("Your discounts raise expected sales: Example tee Black 5 Apr" in x.value for x in at.info)
+    assert any("learned about discounts (7 past" in e.label for e in at.expander)
+
+
+def test_small_sellers_count_less_and_tiny_ones_not():
+    deal = {n: (0.2, 5) for n in (2, 5, 8, 11)}
+    assert _learn(_history(deal, base=2)).seen.empty
+    small = _learn(_history(deal, base=5)).lift(0.2, "tops")
+    big = _learn(_history({n: (0.2, 100) for n in deal}, base=100)).lift(0.2, "tops")
+    assert big < small < 2
+
+
+# --- Past sales from the shop system ---
+
+def _receipts(rows):
+    """rows: day, receipt, item, color, class, qty, base price, paid."""
+    names = ["Date", "Internal reference", "Item description", "Color", "Class", "Qty", "Base price", "Tax incl. total"]
+    df = pd.DataFrame(rows, columns=names)
+    return df.assign(**{"Store": "S1", "Item Code": df["Item description"], "Receipt canceled": "-",
+                        "Line discount type": None, "Customer": "SECRET", "Last name": "SECRET"})
+
+
+def _deals():
+    """40 weeks of a tee at 10 a week, and 30 a week when it is 50% off."""
+    rows = []
+    for n, w in enumerate(pd.date_range("2026-01-05", periods=30, freq="7D")):
+        off = n in (20, 27)
+        rows += [[w + pd.Timedelta(days=d % 7), f"R{n}-{d}", "TEE - RED", "RED", "10 T.SHIRT", 1, 1000, 500 if off else 1000]
+                 for d in range(30 if off else 10)]
+    return _receipts(rows)
+
+
+def test_receipts_teach_the_engine_and_leave_customers_out(tmp_path):
+    path = tmp_path / "sales.xlsx"
+    pytest.importorskip("openpyxl")
+    _deals().to_excel(path, index=False)
+    raw = receipts.read(path, path.name)
+    assert "SECRET" not in raw.to_string()
+    receipts.add(receipts.tidy(raw))
+    e = items.price_effect()
+    # The invented examples no longer count.
+    assert set(e.seen["source"]) == {"past sales"} and len(e.seen) == 2
+    assert e.seen["lift"].tolist() == pytest.approx([3, 3]) and set(e.seen["category"]) == {"tops"}
+    assert 2 < e.lift(0.5, "tops") < 3
+    at = _open()
+    assert not at.exception and any("(2 past discounts)" in x.label for x in at.expander)
+
+
+def test_what_is_not_a_sale_is_left_out():
+    day = pd.Timestamp("2026-05-05")
+    raw = _receipts([[day, "A", "SHOPPING BAG", "", "BAG", 1, 10, 10], [day, "B", "TEE", "", "TEE", -1, 100, -100],
+                     [day, "C", "STAFF TEE", "", "TEE", 1, 100, 50], [day, "D", "WATER GUN", "", "TOY", 1, 90, 0],
+                     [day, "E", "TEE", "", "TEE", 1, 100, 100], [day, "E", "TEE", "", "TEE", 1, 100, 0],
+                     [day, "F", "TEE", "", "TEE", 1, 100, 90], [day, "G", "VOID TEE", "", "TEE", 1, 100, 100]])
+    raw.loc[2, "Line discount type"], raw.loc[7, "Receipt canceled"] = "Staff Discount 50%", "X"
+    lines = pd.DataFrame({k: raw.get(names[0], "") for k, names in receipts.COLUMNS.items()})
+    lines["receipt"], lines["brand"] = raw["Internal reference"], ""
+    out = receipts.tidy(lines).sort_values("discount")
+    # Buy 1 get 1 free is 2 units at 50% off.
+    assert out[["item", "units", "discount"]].values.tolist() == [["TEE", 1, 0.1], ["TEE", 2, 0.5]]
+
+
+def test_a_new_file_replaces_the_same_days():
+    day = lambda n, u: pd.DataFrame([[pd.Timestamp("2026-05-01") + pd.Timedelta(days=n), "S1", "TEE", "tops", u, 0.0, 100.0]],
+                                    columns=receipts.KEPT)
+    receipts.add(pd.concat([day(0, 5), day(1, 5)]))
+    receipts.add(pd.concat([day(1, 7), day(2, 7)]))
+    assert receipts.load()["units"].tolist() == [5, 7, 7]
+
+
+def test_the_item_master_fills_only_what_is_empty(tmp_path):
+    pytest.importorskip("openpyxl")
+    path = tmp_path / "master.xlsx"
+    rows = [[None] * 7, ["Brand", "SKU", "Product Name", "Class", "Color", "RTP (THB)", "Cost"],
+            ["X", "J1", "example JEANS", "02.JEANS", "Blue", 1090, 300], ["X", "T1", "Example tee", "TEE", "Pink", 500, 0]]
+    pd.DataFrame(rows).to_excel(path, index=False, header=False)
+    receipts.save_master(receipts.read_master(path))
+    storage.save("items", storage.load("items").query("style != 'Example jeans' and color != 'Pink'"))
+    new, found = receipts.fill_items(storage.load("items"), storage.load("lines"), receipts.load_master())
+    new = new.set_index(["style", "color"])
+    assert found == 2 and new.loc[("Example jeans", "Blue"), ["category", "full_price", "cost"]].tolist() == ["bottoms", 1090, 300]
+    assert new.loc[("Example tee", "Pink"), "full_price"] == 500 and pd.isna(new.loc[("Example tee", "Pink"), "cost"])
+    assert new.loc[("Example tee", "Black"), "cost"] == 145
+    storage.save("items", new.reset_index())

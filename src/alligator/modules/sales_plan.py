@@ -8,7 +8,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from alligator import outlook, planning, storage
+from alligator import items, outlook, planning, storage
 from alligator.modules.replenishment import campaign_status, refresh_sheet, the_plan, tiles
 from rdl.actions import NEW_COLOR
 from rdl.campaigns import estimate_uplift
@@ -16,6 +16,7 @@ from rdl.config import load_yaml
 from rdl.targets import growth
 
 BACK, AHEAD, MAX_AHEAD = 8, 8, 26              # weeks shown at first, and the furthest forecast
+MAX_ITEMS = 30                                  # in the weekly grid
 STATUS = {"out": outlook.RUNNING_OUT, "low": outlook.LOW, "enough": outlook.ENOUGH}
 ICON = {outlook.RUNNING_OUT: "🔴", outlook.LOW: "🟡", outlook.ENOUGH: "🟢"}
 BLUE, ORANGE, AQUA, GRAY, INK = "#257de0", "#f47230", "#00b894", "#9c9c9c", "#666666"
@@ -25,11 +26,11 @@ def show() -> None:
     s = storage.settings()
     week = pd.Timestamp(s["week"])
     try:
-        weekly, arrivals, holidays = (storage.load(n) for n in (*storage.OUTLOOK, "holidays"))
+        weekly, arrivals, prices, holidays = (storage.load(n) for n in (*storage.OUTLOOK, "holidays"))
     except ValueError as e:
         st.error(f"Can't read the weekly tables: {e}")
         st.stop()
-    done = outlook.past(weekly, week)
+    done = items.add_money(items.with_items(outlook.past(weekly, week), prices))
 
     title, a, b = st.columns([5, 1.6, 1.6], vertical_alignment="bottom")
     title.title("Weekly Sales Plan")
@@ -46,27 +47,28 @@ def show() -> None:
     plan, campaigns, log, _ = the_plan()
     plan, _ = planning.apply_edits(plan, storage.edits(s["week"]))      # the Allocation page shows its warnings
     lines = storage.load("lines")
-    warnings(done, lines, campaigns, holidays, week, end)
+    warnings(done, lines, campaigns, holidays, prices, week, end)
     # One week more than shown, because week cover looks at the week after.
     weeks = (end - week).days // 7 + 2
     factor = outlook.factors(done, lines, campaigns, holidays, week, weeks, storage.revised("factors"),
-                             storage.actions())
+                             items.decisions())
+    typed = storage.revised("items")
     history = storage.load("plan_history")
 
     def run(plan, actions):
         out = outlook.forecast(lines, plan, campaigns, log, history, week, weeks, growth(factor), arrivals,
-                               actions=actions)
+                               actions=actions, stock_targets=items.stock_targets(typed))
         return outlook.add_targets(out, storage.revised("targets"))
 
     def trial(action):
         """Expected demand and sales in the period if this action were added, all products together."""
-        actions = [*storage.actions(), action]
+        actions = [*items.decisions(typed), action]
         first, _ = planning.apply_edits(planning.calculate(lines, campaigns, log, history, s["week"], actions=actions),
                                         storage.edits(s["week"]))
         out = run(first, actions)
         return out.loc[out["week"] <= end, ["plan", "sales"]].sum()
 
-    ahead = run(plan, storage.actions())
+    ahead = items.add_prices(run(plan, items.decisions(typed)), prices, lines, campaigns, storage.actions(), typed)
 
     tile_box = st.container()
     mine, by = filters(ahead)
@@ -101,23 +103,36 @@ def show() -> None:
     with st.container(key="card_trend"):
         st.subheader(f"Sales trend and stock: {name}")
         charts(table)
-    st.subheader(f"Weekly sales plan: {name}")
-    st.html(outlook.grid(table))
-    left, right = st.columns([5, 1.2])
+    with st.container(key="card_plan"):
+        st.subheader(f"Weekly sales plan: {name}")
+        whole = ahead[ahead["item"].isin(coming["item"]) & (ahead["week"] <= end)]
+        plan_by_item(coming, whole, table[table["forecast"]], typed, log, s["week"])
+    left, middle, right = st.columns([4, 1.3, 1.2], vertical_alignment="center")
     left.caption("Blue columns are forecast. Point at a row name to see what it means. "
                  "DC stock and its week cover are for every store together.")
-    right.download_button("Download CSV", outlook.csv(table), f"sales_plan_{start:%Y-%m-%d}_{end:%Y-%m-%d}.csv",
+    each = None
+    if middle.toggle("Show every item", True, key="every_item"):
+        kinds = list(coming["item"].unique())[:MAX_ITEMS]
+        each = outlook.by_item(done[done["item"].isin(kinds)], mine[mine["item"].isin(kinds)], ahead, start, end)
+        if coming["item"].nunique() > MAX_ITEMS:
+            st.caption(f"Only the first {MAX_ITEMS} items are listed below. Use the filters above to see others.")
+    st.html(outlook.grid(table, each))
+    right.download_button("Download CSV", outlook.csv(table, each), f"sales_plan_{start:%Y-%m-%d}_{end:%Y-%m-%d}.csv",
                           "text/csv", width="stretch")
     how(mine, end)
 
 
-def warnings(done, lines, campaigns, holidays, week, end) -> None:
+def warnings(done, lines, campaigns, holidays, prices, week, end) -> None:
     if not done["week"].eq(week - outlook.WEEK).any():
         st.warning("The weekly sales table has no sales for the week before the one you are planning, so the "
                    "trend has a gap. Add it on the Data page, tab Weekly sales.")
     if holidays.empty or holidays["date"].max() < f"{end:%Y-%m-%d}":
         st.warning("The holiday list ends before the last week you picked. Add the missing holidays on the Data "
                    "page, tab Thai holidays.")
+    wrong = items.wrong_category(lines, prices, campaigns)
+    if wrong:
+        st.warning("Check these campaigns, because they lift the wrong category: " + "; ".join(wrong)
+                   + ". Change campaign_id or later_campaigns on the Data page.")
     later = {c for text in lines["later_campaigns"].dropna() for c in outlook.campaign_list(None, text)}
     unknown = later - set(campaigns["campaign_id"])
     if unknown:
@@ -335,19 +350,38 @@ def decide(coming: pd.DataFrame, name: str, campaigns, log, now: pd.Series, tria
         if kind == "new":
             action |= new_item_form(version, short, coming)
         else:
+            lines, covers = covered(lines, name, version)
             during = lines[(lines["week"] >= start) & (lines["week"] < start + n * outlook.WEEK)]
             plan = during["plan"].sum()
             if short > 0 and plan > 0:
-                st.caption(f"To close the gap alone, sales of {name} must reach **× {1 + short / plan:.2f}** on average "
+                st.caption(f"To close the gap alone, sales of {covers} must reach **× {1 + short / plan:.2f}** on average "
                            "in these weeks.")
-            action |= {"keys": sorted(lines["key"].unique()), "label": name.removesuffix(" added up")}
-            action |= (campaign_form if kind == "campaign" else layout_form)(version, action, campaigns, log)
-        ready = bool(action["name"]) and (kind != "new" or (action["sales"] > 0 and action["units"] > 0)) \
+            action |= {"keys": sorted(lines["key"].unique()), "label": covers}
+            action |= (campaign_form(version, action, log, campaigns, lines) if kind == "campaign" else
+                       layout_form(version))
+        ready = bool(action["name"]) and bool(kind == "new" or action["keys"]) and (kind != "new" or (action["sales"] > 0 and action["units"] > 0)) \
             and not (kind != "new" and action["impact"] == 1 and action.get("facing", 1) == 1)
         if ready:
             preview(trial(action) - now)
         if st.button("Add to the plan", type="primary", disabled=not ready, key=f"add_{version}"):
             keep_actions([*actions, action])
+
+
+def covered(lines: pd.DataFrame, name: str, version: int) -> tuple[pd.DataFrame, str]:
+    """Let a campaign or layout touch only some categories or items."""
+    a, b = st.columns(2)
+    groups = sorted(lines["category"].dropna().unique())
+    chosen = a.multiselect("Product categories it covers", groups, key=f"covers_{version}_{hash(tuple(groups))}",
+                           placeholder="All", disabled=not groups)
+    if chosen:
+        lines = lines[lines["category"].isin(chosen)]
+    options = list(lines["item"].unique())
+    one = b.multiselect("Items it covers", options, key=f"covers_item_{version}_{hash(tuple(options))}",
+                        placeholder="All in these categories", format_func=lambda i: i.replace(" | ", ", "))
+    if one:
+        lines = lines[lines["item"].isin(one)]
+    label = ", ".join(i.replace(" | ", " ") for i in one) or ", ".join(chosen) or name.removesuffix(" added up")
+    return lines, label
 
 
 def preview(extra: pd.Series) -> None:
@@ -369,18 +403,20 @@ def new_item_form(version: int, short: float, coming: pd.DataFrame) -> dict:
     if name in taken:
         st.error("There is already an item or action with this name.")
         name = ""
+    a, b = st.columns(2)
+    price = a.number_input("Full price, with VAT", 0.0, key=f"new_price_{version}", help="For GP %. Can be left at 0")
+    cost = b.number_input("Cost, without VAT", 0.0, key=f"new_cost_{version}", help="For GP %. At 0 it is estimated")
     st.caption("A new item gets its own row in the stock situation, and counts in the total of all rows.")
-    return {"name": name, "sales": int(sales), "units": int(units)}
+    return {"name": name, "sales": int(sales), "units": int(units), "price": price, "cost": cost}
 
 
-def campaign_form(version: int, action: dict, campaigns: pd.DataFrame, log: pd.DataFrame) -> dict:
-    a, b, c = st.columns(3)
-    kinds, groups = sorted(campaigns["type"].dropna().unique()), sorted(campaigns["category"].dropna().unique())
+def campaign_form(version: int, action: dict, log: pd.DataFrame, campaigns: pd.DataFrame, lines: pd.DataFrame) -> dict:
+    a, c = st.columns(2)
+    kinds, groups = sorted(campaigns["type"].dropna().unique()), lines["category"].dropna().unique()
     kind = a.selectbox("Type", kinds, key=f"camp_type_{version}", accept_new_options=True)
-    group = b.selectbox("Category", groups, key=f"camp_category_{version}")
     discount = c.number_input("Discount %", 0, 90, 0, step=5, key=f"camp_discount_{version}")
     cfg = load_yaml("plan.yaml")["campaigns"]
-    e = estimate_uplift({"type": kind, "category": group, "discount": discount / 100, "days": 7 * action["weeks"],
+    e = estimate_uplift({"type": kind, "category": groups[0] if len(groups) == 1 else "", "discount": discount / 100, "days": 7 * action["weeks"],
                          "month": pd.Timestamp(action["start"]).month}, log, cfg)
     if e.source == "none":
         st.caption("No similar campaign has been measured, so type the impact you expect.")
@@ -393,7 +429,7 @@ def campaign_form(version: int, action: dict, campaigns: pd.DataFrame, log: pd.D
     return {"name": kind or "", "impact": float(impact), "fade": cfg["fade"], "discount": discount / 100}
 
 
-def layout_form(version: int, action: dict, campaigns, log) -> dict:
+def layout_form(version: int) -> dict:
     a, b = st.columns(2)
     facing = a.number_input("Change in facing %", -90, 500, 50, step=10, key=f"layout_facing_{version}",
                             help="More units on the shelf raises target stock, and so ship QTY")
@@ -424,6 +460,160 @@ def keep_actions(actions: list[dict]) -> None:
     st.session_state["action_version"] = st.session_state.get("action_version", 0) + 1
     next_targets()
     st.rerun()
+
+
+# --- Item by item --------------------------------------------------------------
+
+FIELDS = {
+    "Selling price": ("price", "%.2f", "Starts at full price, less the discount of a campaign that runs that week. "
+                      "The same price counts in every store."),
+    "Sales factor ×": ("factor", "%.2f", "Starts at the effect of the discount you typed, learned from similar past discounts, or "
+                       "1. Type your own when you know better: 1.2 = 20% more. It counts on top of trend, holiday "
+                       "and campaign."),
+    "Stock target": ("stock", "%.0f", "What all stores together should start the week with. The DC ships up to it. "
+                     "Starts at expected demand + buffer + facing."),
+    "Sales target": ("target", "%.0f", "Your goal in units. The same numbers as in Sales target by week, per item."),
+}
+
+
+def plan_by_item(coming: pd.DataFrame, whole: pd.DataFrame, total: pd.DataFrame, typed: dict, log, week: str) -> None:
+    """Type prices, factors and stock targets per item and week, and see the margin they give."""
+    value, full, cost = total["value"].sum(), total["full_value"].sum(), total["cost_value"].sum()
+    if value > 0:
+        sums = items.ratios(pd.DataFrame([{"value": value, "full_value": full, "cost_value": cost}])).iloc[0]
+        for box, (label, text, tip) in zip(st.columns(4), [
+                ("Sales value", f"{value:,.0f}", "Coming weeks: sales you can make × selling price, with VAT"),
+                ("Discount %", f"{sums['discount']:.1%}", "Below full price, over everything sold"),
+                ("Gross profit", f"{sums['gp_value']:,.0f}", "Sales value without VAT − cost of what is sold"),
+                ("Forecast GP %", f"{sums['gp']:.1%}", "Gross profit ÷ sales value without VAT")]):
+            box.metric(label, text, help=tip)
+    unknown = whole.loc[whole["full_price"].isna(), "item"].unique()
+    if len(unknown):
+        st.warning(f"No full price for {', '.join(unknown[:5]).replace(' | ', ' ')}"
+                   + (f" and {len(unknown) - 5} more" if len(unknown) > 5 else "")
+                   + ". Their sales are not in the sales value and GP %. Add them on the Data page, tab Items and prices.")
+    known = storage.load("items").dropna(subset=["cost"])
+    guess = [i for i in whole.loc[whole["full_price"].notna(), "item"].unique() if i not in set(items.item_of(known))]
+    if guess:
+        share = load_yaml("plan.yaml")["money"]["unknown_cost"]
+        st.warning(f"Estimated cost, {share:.1%} of full price, for {', '.join(guess[:5]).replace(' | ', ' ')}"
+                   + (f" and {len(guess) - 5} more" if len(guess) > 5 else "")
+                   + ". GP % is only as good as this estimate. Add the cost on the Data page, tab Items and prices.")
+
+    version = st.session_state.get("target_version", 0)
+    choice = st.segmented_control("Type here to change", list(FIELDS), default="Selling price", required=True,
+                                  key="item_field")
+    field, form, about = FIELDS[choice]
+    rows = coming if field == "target" else whole
+    if field != "price":
+        rows = rows[rows["color"] != NEW_COLOR]
+    if rows.empty:
+        st.caption("A new item has no stock target or factor. Change its action above.")
+        return
+    cells = items.matrix(rows, field, typed)
+    weeks = list(cells.columns)
+    view = cells.set_axis([f"{w.day} {w:%b}" for w in weeks], axis=1)
+    if field == "price":
+        view.insert(0, "full price", rows.groupby("item", sort=False)["full_price"].first())
+    if field in ("stock", "target"):
+        view = view.round()
+    names = [i.replace(" | ", ", ") for i in cells.index]
+    view.insert(0, "item", names)
+    fixed = [c for c in ("item", "full price") if c in view]
+    name = f"items_{field}_{version}"
+    st.data_editor(view.reset_index(drop=True), key=name, hide_index=True, width="stretch", disabled=fixed, row_height=35,
+                   height=min(38 + 35 * len(view), 460), on_change=items_changed,
+                   args=[name, field, weeks, list(cells.index), rows, week],
+                   column_config={"item": st.column_config.TextColumn("item", pinned=True), **{
+                       c: st.column_config.NumberColumn(c, format=form, min_value=0.0 if form == "%.2f" else 0,
+                                                        step=None if form == "%.2f" else 1)
+                       for c in view if c != "item"}})
+    about_box, reset = st.columns([5, 1.2], vertical_alignment="center")
+    about_box.caption(about + " Empty a cell to go back to the suggestion.")
+    keys = {f"{w:%Y-%m-%d}" for w in weeks}
+    if field != "target":
+        yours = [(w, i) for w in keys for i in cells.index if field in typed.get(w, {}).get(i, {})]
+        first_stock = field == "stock" and any(k.endswith(f" | {i}") and "target" in e for i in cells.index
+                                               for k, e in storage.edits(week).items())
+        if reset.button("Reset these", width="stretch", disabled=not (yours or first_stock),
+                        help=f"Puts every {choice.lower()} shown here back to the suggestion"):
+            items.revise(field, {(w, i): None for w in keys for i in cells.index}, week)
+            next_targets()
+            st.rerun()
+    if field == "price":
+        price_note(typed, week)
+    if field in ("price", "factor"):
+        learned()
+
+
+def price_note(typed: dict, week: str) -> None:
+    """Say what the typed discounts do to expected sales."""
+    lifts = {k: x for k, (x, _) in items.price_factors(typed).items() if k[0] >= week}
+    if not lifts:
+        st.caption("A price at least 5% below full price raises expected sales, from similar past discounts. "
+                   "On a campaign week it does not, because the campaign's impact already has its discount in it.")
+        return
+    show = [f"{i.replace(' | ', ' ')} {pd.Timestamp(w).day} {pd.Timestamp(w):%b} **× {x:.2f}**"
+            for (w, i), x in sorted(lifts.items())]
+    st.info("Your discounts raise expected sales: " + ", ".join(show[:6])
+            + (f" and {len(show) - 6} more" if len(show) > 6 else "") + ". To use your own number, change Sales factor ×.")
+
+
+def learned() -> None:
+    """The discount effect the engine uses now, and what it rests on."""
+    effect = items.price_effect()
+    seen, start = effect.seen, effect.cfg["default"]
+    with st.expander(f"What the engine has learned about discounts ({len(seen)} past discounts)"):
+        st.markdown(
+            f"Without history a discount counts as **× {start:g}**. Each past discount week moves that number: first "
+            "those in the same category with a similar discount, other categories a little, and big sellers more than "
+            "small ones. A deeper discount never gets less than a smaller one. It is worked out again whenever sales or "
+            "campaign results change: import past sales on the Data page, tab Past sales, or keep `price` filled in "
+            "under Weekly sales.")
+        if seen.empty:
+            st.caption(f"No past discounts yet, so every discount uses × {start:g}.")
+            return
+        o = effect.overview()
+        pct = lambda x: f"{x:.0%}"
+        st.dataframe(pd.DataFrame({
+            "category": o["category"], "discount": [f"{pct(a)} to {pct(b)}" for a, b in zip(o["low"], o["high"])],
+            "past discounts": o["weeks"], "sales went up": o["seen"], "engine uses": o["used"]}), hide_index=True,
+            width="stretch", column_config={
+                "sales went up": st.column_config.NumberColumn("sales went up", format="× %.2f", help="On average, "
+                                                               "against the full-price weeks around it"),
+                "engine uses": st.column_config.NumberColumn("engine uses", format="× %.2f", help="After the default "
+                                                             "and similar discounts in other categories")})
+        miss, plain = effect.miss()
+        st.caption(f"Check: guessing each past discount from the others is on average × {miss:.2f} off, against "
+                   f"× {plain:.2f} with × {start:g} for everything." + (" With so few discounts, this can still change a lot."
+                                                          if len(seen) < 20 else ""))
+        table = seen.assign(week=[f"{w:%Y-%m-%d}" if pd.notna(w) else "" for w in seen["week"]],
+                            discount=seen["discount"] * 100, item=seen["item"].str.replace(" | ", ", "))
+        st.dataframe(table.sort_values("week", ascending=False), hide_index=True, width="stretch",
+                     height=min(38 + 35 * len(table), 300), column_config={
+            "discount": st.column_config.NumberColumn("discount", format="%.0f%%"),
+            "normal": st.column_config.NumberColumn("normal sales a week", format="%.0f"),
+            "lift": st.column_config.NumberColumn("sales went up", format="× %.2f")})
+
+
+def items_changed(name: str, field: str, weeks: list, index: list, rows: pd.DataFrame, week: str) -> None:
+    changed = {}
+    at = {f"{w.day} {w:%b}": w for w in weeks}
+    for row, cells in st.session_state[name]["edited_rows"].items():
+        for column, value in cells.items():
+            if column in at:
+                changed[(f"{at[column]:%Y-%m-%d}", index[int(row)])] = value
+    if field == "target":
+        targets = storage.revised("targets")
+        for (w, item), value in changed.items():
+            mine = rows[(rows["item"] == item) & (rows["week"] == pd.Timestamp(w))]
+            targets = outlook.forget(targets, mine) if value is None else outlook.revise(
+                targets, mine, {pd.Timestamp(w): int(value)})
+            rows = outlook.add_targets(rows, targets)
+        storage.save_revised("targets", targets)
+    else:
+        items.revise(field, changed, week)
+    next_targets()
 
 
 # --- Charts --------------------------------------------------------------------

@@ -71,7 +71,7 @@ def save_edits(week: str, changes: dict) -> None:
 
 def revised(name: str) -> dict:
     """What the user typed over the suggestions, by week start:
-    `targets` {week: {line key: units}} or `factors` {week: {"trend": x, "holiday": x}}."""
+    `items` (alligator.items), `targets` {week: {line key: units}} or `factors` {week: {"trend": x, "holiday": x}}."""
     return _read_json(f"{name}.json")
 
 
@@ -148,10 +148,35 @@ def check_holidays(raw: pd.DataFrame) -> pd.DataFrame:
     return df.sort_values("date", kind="stable").reset_index(drop=True)
 
 
-def _dated(name: str, keys: list[str], numbers: dict, signed: tuple = ()):
+def check_items(raw: pd.DataFrame) -> pd.DataFrame:
+    columns = ["style", "color", "category", "full_price", "cost"]
+    missing = [c for c in columns if c not in raw.columns]
+    if missing:
+        raise ValueError(f"columns missing: {', '.join(missing)}")
+    df = raw[columns].copy()
+    for c in columns[:3]:
+        df[c] = df[c].astype("string").str.strip().replace("", pd.NA)
+    df = df.dropna(how="all").reset_index(drop=True)
+    for c in columns[:2]:
+        if df[c].isna().any():
+            raise ValueError(f"row {df[c].isna().idxmax() + 1}: {c} is empty")
+    for c in columns[3:]:
+        value = pd.to_numeric(df[c], errors="coerce").astype(float)
+        bad = (value.isna() & df[c].notna()) | (value < 0) | ((value == 0) & (c == "full_price"))
+        if bad.any():
+            raise ValueError(f"{df['style'][bad.idxmax()]}, {df['color'][bad.idxmax()]}: check {c}")
+        df[c] = value
+    twice = df.duplicated(["style", "color"])
+    if twice.any():
+        raise ValueError(f"{df['style'][twice.idxmax()]}, {df['color'][twice.idxmax()]}: this item is there twice")
+    return df
+
+
+def _dated(name: str, keys: list[str], numbers: dict, signed: tuple = (), optional: tuple = ()):
     """A check for a table with one row per week and `keys`. `numbers`: what an
-    empty cell means, None = must be filled in. `signed`: may be below 0."""
+    empty cell means, None = must be filled in. `signed`: may be below 0. `optional`: columns an older file may lack."""
     def check(raw: pd.DataFrame) -> pd.DataFrame:
+        raw = raw.assign(**{c: float("nan") for c in optional if c not in raw.columns})
         missing = [c for c in ["week"] + keys + list(numbers) if c not in raw.columns]
         if missing:
             raise ValueError(f"columns missing: {', '.join(missing)}")
@@ -183,11 +208,12 @@ NAN = float("nan")
 CHECKS = {
     "lines": check_lines, "plan_history": check_history,
     # Net sales can be below 0 in a week with more returns than sales.
-    "weekly_sales": _dated("line", LINE, {"sales": None, "plan": NAN, "received": NAN, "stock_end": NAN},
-                           signed=("sales",)),
+    "weekly_sales": _dated("line", LINE, {"sales": None, "plan": NAN, "received": NAN, "stock_end": NAN,
+                                          "price": NAN},
+                           signed=("sales",), optional=("price",)),
     "dc_arrivals": _dated("arrival", ["style", "color"], {"units": None}),
-    "holidays": check_holidays}
-OUTLOOK = ("weekly_sales", "dc_arrivals")       # may be empty
+    "items": check_items, "holidays": check_holidays}
+OUTLOOK = ("weekly_sales", "dc_arrivals", "items")       # may be empty
 HOLIDAYS = ROOT / "config" / "thai_holidays.csv"        # real dates, not an example
 
 
@@ -216,7 +242,7 @@ def load(name: str) -> pd.DataFrame:
 
 
 def read_table(path) -> pd.DataFrame:
-    text = {c: "string" for c in LINE + ["item_type", "campaign_id", "later_campaigns", "week",
+    text = {c: "string" for c in LINE + ["item_type", "campaign_id", "later_campaigns", "category", "week",
                                          "date", "holiday"]}
     return pd.read_csv(read_text(path), dtype=text).dropna(how="all")
 

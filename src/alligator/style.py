@@ -51,5 +51,5 @@ div[data-testid="stLayoutWrapper"]:has(> .st-key-tiles), .st-key-tiles_wrap
 .hk .b th, .hk .b td {font-weight: 700}
 .hk .s th, .hk .s td {background: #f2f2f2; font-weight: 700}
 .hk td.bad {background: #fee2e2; font-weight: 700}
-.st-key-card, .st-key-card_trend {background: #fff; border-radius: 16px; padding: 1.2rem 1.4rem}
+.st-key-card, .st-key-card_trend, .st-key-card_plan {background: #fff; border-radius: 16px; padding: 1.2rem 1.4rem}
 </style>"""

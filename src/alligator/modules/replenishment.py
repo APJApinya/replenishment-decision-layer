@@ -7,7 +7,7 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
-from alligator import planning, storage
+from alligator import items, planning, receipts, storage
 from alligator.google_sheet import SheetError, check_key, read_sheet, sheet_id
 from alligator.style import TILES
 
@@ -55,7 +55,8 @@ def the_plan():
     try:
         campaigns, log = storage.load_campaigns()
         lines = planning.calculate(storage.load("lines"), campaigns, log,
-                                   storage.load("plan_history"), week, actions=storage.actions())
+                                   storage.load("plan_history"), week, actions=items.decisions())
+        items.claim_stock(week, lines)
     except ValueError as e:
         st.error(f"Can't calculate the plan: {e}")
         st.stop()
@@ -274,7 +275,7 @@ def settle(week: str, edits: dict, touched: list[str]) -> dict:
     """Lower a typed ship QTY to what the DC has left, once, and say so."""
     campaigns, log = storage.load_campaigns()
     plan = planning.calculate(storage.load("lines"), campaigns, log, storage.load("plan_history"), week,
-                              actions=storage.actions())
+                              actions=items.decisions())
     df, warnings = planning.apply_edits(plan, edits)
     ship, system = df.set_index("key")["ship"], df.set_index("key")["system_ship"]
     for k in touched:
@@ -410,8 +411,8 @@ def upload_campaigns() -> None:
 
 def data_page() -> None:
     st.title("Data")
-    lines, weekly, arrivals, holidays, history = st.tabs(
-        ["Stock and sales", "Weekly sales", "DC arrivals", "Thai holidays", "Plan history"])
+    lines, prices, weekly, past, arrivals, holidays, history = st.tabs(
+        ["Stock and sales", "Items and prices", "Weekly sales", "Past sales", "DC arrivals", "Thai holidays", "Plan history"])
     with lines:
         st.caption("One row per store, product and color. Changes count after you press Save.")
         try:
@@ -442,11 +443,20 @@ def data_page() -> None:
                 "warehouse_units", help="DC stock of this color, the same on every store's row"),
             "on_order": st.column_config.NumberColumn("on_order", help="On the way to the store")})
     week = st.column_config.TextColumn("week", help="First day of the week, YYYY-MM-DD")
+    with prices:
+        st.caption("One row per product and color, for the prices, discount % and GP % on the Weekly Sales Plan page. "
+                   "Enter `full_price` with VAT and `cost` without VAT. An empty cost is estimated. "
+                   "Use the category names of the campaign sheet.")
+        edit_table("items", storage.load("items"), {})
+        item_master()
     with weekly:
         st.caption("What each line sold in past weeks, for the Weekly Sales Plan page. `sales` is needed; "
-                   "`plan`, `received` and `stock_end` (stock at the end of the week) can be empty. "
+                   "`plan`, `received`, `stock_end` (stock at the end of the week) and `price` (average selling price) "
+                   "can be empty. "
                    "Rows from last year fill the last-year comparison.")
         edit_table("weekly_sales", storage.load("weekly_sales"), {"week": week})
+    with past:
+        past_sales()
     with arrivals:
         st.caption("Units still to reach the DC, per color. They can go to stores from the week after. "
                    "Leave out what `warehouse_units` already counts.")
@@ -461,6 +471,71 @@ def data_page() -> None:
         st.caption("Past weekly plans and what really sold. The buffer comes from the difference. "
                    "Below 30 weeks of about the same size, the engine uses a formula instead.")
         edit_table("plan_history", storage.load("plan_history"), {})
+
+
+def item_master() -> None:
+    """Take prices and costs from the company's item master."""
+    master = receipts.load_master()
+    with st.expander("Fill prices and costs from an item master", expanded=False):
+        st.caption("Excel file with the columns SKU, Product Name, Class, Color, RTP (THB) and Cost. An item is matched when "
+                   "its `style` is the SKU, or its `style` and `color` are the product name and color. It stays on this "
+                   "computer.")
+        file = st.file_uploader("Item master", type="xlsx", key="master_file")
+        if file is not None and st.button("Import the item master", key="master_import"):
+            try:
+                with st.spinner("Reading"):
+                    receipts.save_master(receipts.read_master(file))
+            except Exception as e:                      # a broken or protected workbook can fail in many ways
+                st.error(f"Nothing was saved: {e}")
+            else:
+                st.rerun()
+        if master.empty:
+            return
+        st.markdown(f"**{len(master):,} item codes** are in, {master['cost'].notna().sum():,} with a cost.")
+        if st.button("Fill the empty prices, costs and categories", key="master_fill"):
+            new, found = receipts.fill_items(storage.load("items"), storage.load("lines"), master)
+            storage.save("items", new)
+            st.session_state["items_version"] = st.session_state.get("items_version", 0) + 1
+            st.session_state["master_found"] = f"{found} of {len(new)} items were found in the item master."
+            st.rerun()
+        if text := st.session_state.pop("master_found", None):
+            st.success(text)
+
+
+def past_sales() -> None:
+    """Import receipt lines, for what discounts do to sales."""
+    st.caption("Receipt lines from the shop system, to learn how much more sells at each discount. Excel or CSV with the "
+               "columns Date, Store, Number, Item Code, Item description, Class, Qty, Base price and Tax incl. total. "
+               "Customer names, phone numbers and staff are not read. Everything stays on this computer.")
+    if text := st.session_state.pop("past_saved", None):
+        st.success(text)
+    if receipts.exists():
+        df = receipts.load()
+        boxes = st.columns(3)
+        boxes[0].metric("Units sold", f"{df['units'].sum():,.0f}")
+        boxes[1].metric("From", f"{df['day'].min():%d %b %Y}")
+        boxes[2].metric("To", f"{df['day'].max():%d %b %Y}")
+        st.caption("See what the engine learned from it on the Weekly Sales Plan page, under Weekly sales plan. "
+                   "Import a new file every week or month to keep it up to date.")
+    files = st.file_uploader("Sales files", type=["xlsx", "csv"], accept_multiple_files=True,
+                             key=f"past_file_{st.session_state.get('past_version', 0)}",
+                             help="For days and stores that are already in, the new file replaces the old sales")
+    if files and st.button("Import", type="primary", key="past_import"):
+        try:
+            with st.spinner("Reading the files. This can take a minute"):
+                new = receipts.tidy(pd.concat([receipts.read(f, f.name) for f in files], ignore_index=True))
+                receipts.add(new)
+        except Exception as e:                          # a broken or protected workbook can fail in many ways
+            st.error(f"Nothing was saved: {e}")
+        else:
+            st.session_state["past_version"] = st.session_state.get("past_version", 0) + 1
+            st.session_state["past_saved"] = f"{new['units'].sum():,.0f} units imported."
+            st.rerun()
+    if receipts.exists():
+        sure = st.checkbox("Delete the imported past sales", key="past_sure")
+        if st.button("Delete", key="past_delete", disabled=not sure):
+            receipts.clear()
+            st.rerun()
 
 
 def edit_table(name: str, table: pd.DataFrame, config: dict) -> None:

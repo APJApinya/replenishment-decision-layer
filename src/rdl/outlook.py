@@ -11,7 +11,8 @@ import pandas as pd
 
 from .actions import effect, with_effect
 from .campaigns import parse_date
-from .weekly_plan import plan_lines
+from .targets import split
+from .weekly_plan import plan_lines, share_warehouse
 
 LINE = ["store", "style", "color"]
 COLUMNS = LINE + ["week", "normal", "growth", "price", "campaign", "boost", "base_plan", "plan", "opening", "delivered",
@@ -21,7 +22,7 @@ COLUMNS = LINE + ["week", "normal", "growth", "price", "campaign", "boost", "bas
 def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, log: pd.DataFrame,
             history: pd.DataFrame, week, weeks: int, growth: dict | None = None,
             arrivals: pd.DataFrame | None = None, settings: dict | None = None,
-            actions: list[dict] | None = None) -> pd.DataFrame:
+            actions: list[dict] | None = None, stock_targets: dict | None = None) -> pd.DataFrame:
     """One row per line and week, for `weeks` weeks from `week`.
 
     first: the plan for the first week (plan_lines) with `ship`, what really gets sent.
@@ -29,6 +30,8 @@ def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, l
     arrivals: week, style, color, units reaching the DC. They can go to stores from the week after.
     actions: what the user decided to do to sell more (rdl.actions). `first` must have them in it.
     base_plan: the plan without actions.
+    stock_targets: {(week start, "style | color"): units} for all stores together, instead of the
+    engine's own target stock. Not for the first week: that is in `first`.
     """
     lines, first = lines.reset_index(drop=True), first.reset_index(drop=True)
     week = parse_date(week)
@@ -44,6 +47,7 @@ def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, l
     choices = [campaign_list(a, b) for a, b in zip(lines["campaign_id"], later.fillna(""))]
     dates = campaigns.set_index("campaign_id")[["start", "end"]].to_dict("index")
 
+    items = lines["style"].astype(str) + " | " + lines["color"].astype(str)
     names = lines[LINE].astype(str).agg(" | ".join, axis=1)
 
     stock, dc = lines["stock_now"].astype(float), lines["warehouse_units"].astype(float)
@@ -60,6 +64,9 @@ def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, l
                 last_week_sales=normal, sales_before_campaign=normal, sizes_in_stock=1.0,
                 target_growth=up, stock_now=stock, on_order=0.0, warehouse_units=dc),
                 campaigns, log, history, f"{at:%Y-%m-%d}", settings)
+            for (when, item), units in (stock_targets or {}).items():
+                if when == at:
+                    plan = _set_stock(plan, items == item, units, stock, dc)
         ship = plan["ship"] if n == 0 else plan["send"]
         delivered = ship + (lines["on_order"] if n == 0 else 0)
         sales = np.minimum(plan["plan"], stock + delivered)
@@ -75,6 +82,18 @@ def project(lines: pd.DataFrame, first: pd.DataFrame, campaigns: pd.DataFrame, l
             dc_arrivals=arriving, dc_closing=dc))
         stock, normal = closing, normal * (1 + up)
     return pd.concat(out, ignore_index=True)[COLUMNS]
+
+
+def _set_stock(plan: pd.DataFrame, mine: pd.Series, units: float, stock: pd.Series, dc: pd.Series) -> pd.DataFrame:
+    """Share the user's stock target over the stores like the engine's, and send up to it."""
+    if not mine.any():
+        return plan
+    target = split(units, plan.loc[mine, "target_stock"])
+    need = np.maximum(target - stock[mine], 0)
+    plan = plan.copy()
+    plan.loc[mine, "target_stock"], plan.loc[mine, "need"] = target.astype(float), need
+    plan.loc[mine, "send"] = share_warehouse(need, dc[mine].iloc[0])
+    return plan
 
 
 def campaign_list(first, later: str = "") -> list[str]:

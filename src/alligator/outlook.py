@@ -14,6 +14,7 @@ from rdl.config import load_yaml
 from rdl.outlook import campaign_list, project, running
 from rdl.targets import WEEK, YEAR, split, suggest
 
+from .items import average, item_of, ratios
 from .planning import line_key, number
 from .storage import LINE
 
@@ -21,13 +22,13 @@ RUNNING_OUT, LOW, ENOUGH = "Running out", "Getting low", "Enough"
 
 
 def forecast(lines, plan, campaigns, log, history, week, weeks, growth, arrivals, cfg=None,
-             actions=()) -> pd.DataFrame:
+             actions=(), stock_targets=None) -> pd.DataFrame:
     """Coming weeks, starting from the Allocation page's plan with the planner's edits. The user's
     new items (rdl.actions) are extra rows."""
     known = lines["campaign_id"].isin(campaigns["campaign_id"])
     out = project(lines.assign(campaign_id=lines["campaign_id"].where(known)), plan, campaigns, log,
                   history, f"{pd.Timestamp(week):%Y-%m-%d}", weeks, growth, arrivals, cfg or load_yaml("plan.yaml"),
-                  list(actions))
+                  list(actions), stock_targets)
     out["dc_now"] = out.set_index(["style", "color"]).index.map(
         lines.groupby(["style", "color"])["warehouse_units"].first())
     new = new_items(actions, week, weeks)
@@ -50,7 +51,7 @@ def past(weekly_sales: pd.DataFrame, week) -> pd.DataFrame:
     df = df.assign(week=week + pd.to_timedelta(7 * n, unit="D"))[n < 0]
     df = df.groupby(["week"] + LINE, as_index=False).agg(
         {"sales": "sum", "target": lambda x: x.sum(min_count=1), "delivered": lambda x: x.sum(min_count=1),
-         "closing": "last"})
+         "closing": "last", "price": "mean"}).rename(columns={"price": "sell_price"})
     df["key"] = keys(df)
     before = df.set_index(["week", "key"])["closing"]
     df["opening"] = [before.get((w - WEEK, k), np.nan) for w, k in zip(df["week"], df["key"])]
@@ -67,8 +68,16 @@ def by_week(done: pd.DataFrame, ahead: pd.DataFrame, dc: pd.DataFrame, start, en
     first = ahead["week"].min()
     weeks = pd.date_range(min(done["week"].min() if len(done) else first, first - YEAR),
                           ahead["week"].max(), freq=WEEK)
-    basic = ["sales", "target", "opening", "delivered", "closing"]
-    out = pd.concat([total(done, basic), total(ahead, basic + ["plan", "base_plan", "lost"])]).reindex(weeks)
+    basic = ["sales", "target", "opening", "delivered", "closing", "value", "full_value", "cost_value"]
+    ahead = ahead.assign(plain=ahead["base_plan"] / ahead["campaign"].where(ahead["campaign"] > 0),
+                         boosted=ahead["base_plan"] * ahead["boost"])
+    out = pd.concat([total(done, basic), total(ahead, basic + ["plan", "base_plan", "lost", "target_stock", "plain",
+                                                             "boosted"])]).reindex(weeks)
+    out = ratios(out)
+    out["price"] = pd.concat([average(done.assign(plan=done["sales"]), done.groupby("week")),
+                              average(ahead, ahead.groupby("week"))]).reindex(weeks)
+    out["campaign"] = out["base_plan"] / out["plain"].where(out["plain"] > 0)
+    out["factor"] = out["boosted"] / out["base_plan"].where(out["base_plan"] > 0)
     out["forecast"] = out.index >= first
     out["last_year"] = out["sales"].shift(52)
     out["vs_target"] = out["sales"] / out["target"].where(out["target"] > 0) - 1
@@ -140,7 +149,7 @@ def campaigns_by_week(lines: pd.DataFrame, campaigns: pd.DataFrame, weeks) -> di
 # --- Weekly targets ----------------------------------------------------------
 
 def without_campaigns(done: pd.DataFrame, lines: pd.DataFrame, campaigns: pd.DataFrame, actions=()) -> pd.DataFrame:
-    """Past weeks in which no campaign or action ran on the line, for the recent trend."""
+    """Past weeks in which no campaign, action or discount ran on the line, for the recent trend."""
     dates = campaigns.set_index("campaign_id")[["start", "end"]].to_dict("index")
     choices = dict(zip(keys(lines), [campaign_list(a, b) for a, b in
                                      zip(lines["campaign_id"], lines["later_campaigns"].fillna(""))]))
@@ -148,6 +157,8 @@ def without_campaigns(done: pd.DataFrame, lines: pd.DataFrame, campaigns: pd.Dat
     free = pd.Series(free, index=done.index, dtype=bool)
     for w, g in done.groupby("week") if actions else ():
         free[g.index] &= (effect(actions, g["key"], w)["boost"] == 1).to_numpy()
+    if "full_price" in done:
+        free &= ~(done["sell_price"] < done["full_price"] * 0.95)
     return done[free]
 
 
@@ -231,6 +242,11 @@ ROWS = [
     ("vs_last_year", "vs last year", "", "%"),
     ("so_far", "Total since first week", "Adds up the sales in the period you picked", "n"),
     ("campaigns", "Campaign", "Campaigns running on these lines that week", "t"),
+    (None, "Price and margin", "", ""),
+    ("value", "Sales value", "Sales × selling price", "n"),
+    ("discount", "Discount %", "How far the selling price is below full price, over everything sold", "p"),
+    ("gp_value", "Gross profit", "Sales value without VAT − cost of what is sold", "n"),
+    ("gp", "GP %", "Gross profit ÷ sales value without VAT. Red when you sell below cost", "p"),
     (None, "Store stock", "", ""),
     ("opening", "Stock at start", "", "n"),
     ("delivered", "Delivered to stores", "Coming: ship QTY and what is on the way, then what the engine would send each week", "n"),
@@ -243,6 +259,20 @@ ROWS = [
     ("total_cover", "Week cover, all stores + DC", "(Stock at end in every store + DC stock at end) ÷ the next "
      "week's expected demand of every store. Red below 4 weeks", "1"),
 ]
+ITEM_ROWS = [
+    ("target", "Sales target", "", "n"),
+    ("sales", "Plan to sell", "Past: actual sales. Coming: expected demand, but never more than the stores hold", "n"),
+    ("price", "Selling price", "Average over the stores", "m"),
+    ("discount", "Discount %", "", "p"),
+    ("value", "Sales value", "", "n"),
+    ("gp", "GP %", "Red when you sell below cost", "p"),
+    ("campaign", "Campaign ×", "From the campaign sheet", "2"),
+    ("factor", "Sales factor ×", "Discount effect or your own sales factor, and your actions, together", "2"),
+    ("target_stock", "Stock target", "What the stores should start the week with, all stores shown", "n"),
+    ("closing", "Stock at end", "", "n"),
+    ("lost", "Lost sales", "", "n"),
+]
+BOLD = ("sales", "closing")
 LOW_COVER = 4
 
 
@@ -253,36 +283,53 @@ def text(value, kind: str) -> str:
         return "–"
     if kind == "%":
         return f"{value:+.0%}" if abs(value) >= 0.005 else "0%"
-    return number(value, 1 if kind == "1" else 0)
+    if kind == "p":
+        return f"{value:.1%}".replace("-0.0%", "0.0%")
+    return number(value, {"1": 1, "2": 2, "m": 2}.get(kind, 0))
 
 
-def grid(table: pd.DataFrame) -> str:
-    """Weeks across, sales and stock down. Coming weeks are shaded."""
+def grid(table: pd.DataFrame, items: dict | None = None) -> str:
+    """Weeks across, sales and stock down. Coming weeks are shaded. `items`: {name: table}, below the total."""
     head = "".join(f'<th class="{"f" if f else "a"}">{w.day} {w:%b}<br><small>{"forecast" if f else "actual"}'
                    "</small></th>" for w, f in table["forecast"].items())
     body = []
-    for field, label, tip, kind in ROWS:
+    rows = [(table, *r) for r in ROWS]
+    for name, t in (items or {}).items():
+        rows += [(t, None, html.escape(name), "", "")] + [(t, *r) for r in ITEM_ROWS]
+    for table, field, label, tip, kind in rows:
         if field is None:
             body.append(f'<tr class="s"><th>{label}</th><td colspan="{len(table)}"></td></tr>')
             continue
+        if field not in table:
+            continue
         cells = []
         for value, f in zip(table[field], table["forecast"]):
-            bad = f and ((field == "lost" and value > 0) or (field == "total_cover" and value < LOW_COVER))
+            bad = f and ((field == "lost" and value > 0) or (field == "total_cover" and value < LOW_COVER)
+                         or (field == "gp" and value < 0))
             cells.append(f'<td class="{"f" if f else "a"}{" bad" if bad else ""}">'
                          f"{html.escape(text(value, kind))}</td>")
-        body.append(f'<tr class="{"b" if field in ("sales", "closing") else ""}">'
+        body.append(f'<tr class="{"b" if field in BOLD else ""}">'
                     f'<th title="{html.escape(tip)}">{label}</th>{"".join(cells)}</tr>')
     return (f'<div class="hk"><table><thead><tr><th>Week starting</th>{head}</tr></thead>'
             f'<tbody>{"".join(body)}</tbody></table></div>')
 
 
-def csv(table: pd.DataFrame) -> bytes:
+def csv(table: pd.DataFrame, items: dict | None = None) -> bytes:
     """The grid the same way round, for Excel."""
-    rows = [(field, label) for field, label, *_ in ROWS if field]
-    out = pd.DataFrame([table[f].tolist() for f, _ in rows], index=[label for _, label in rows],
-                       columns=[f"{w:%Y-%m-%d} {'forecast' if f else 'actual'}"
-                                for w, f in table["forecast"].items()])
-    return out.to_csv(index_label="Week starting", float_format="%.4g").encode("utf-8-sig")
+    rows = [("All shown", label, table[f]) for f, label, *_ in ROWS if f]
+    for name, t in (items or {}).items():
+        rows += [(name, label, t[f]) for f, label, *_ in ITEM_ROWS]
+    out = pd.DataFrame([r[2].tolist() for r in rows], index=pd.MultiIndex.from_tuples(
+        [r[:2] for r in rows], names=["Item", "Week starting"]),
+        columns=[f"{w:%Y-%m-%d} {'forecast' if f else 'actual'}" for w, f in table["forecast"].items()])
+    return out.to_csv(float_format="%.6g").encode("utf-8-sig")
+
+
+def by_item(done: pd.DataFrame, ahead: pd.DataFrame, dc: pd.DataFrame, start, end) -> dict:
+    """{"product, color": weekly table}, in the order of `ahead`."""
+    past_of, coming_of = item_of(done), item_of(ahead)
+    return {i.replace(" | ", ", "): by_week(done[past_of == i], ahead[coming_of == i], dc, start, end)
+            for i in coming_of.unique()}
 
 
 def working(ahead_line: pd.DataFrame, end) -> pd.DataFrame:

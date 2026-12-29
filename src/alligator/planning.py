@@ -141,7 +141,7 @@ def explain(r: dict, campaigns: pd.DataFrame, log: pd.DataFrame, week, cfg=None)
     if r["last_boost"] != 1:
         boosted, normal = normal, normal / r["last_boost"]
         add("Take out last week's action", f"{number(boosted)} ÷ {number(r['last_boost'], 2)}", normal,
-            "Weekly Sales Plan page: your action's effect last week")
+            "Weekly Sales Plan page: your actions, sales factor or discount last week")
     value = normal * (1 + r["target_growth"])
     add("× weekly target", f"{number(normal)} × {number(1 + r['target_growth'], 2)}", value,
         f"Data page: target_growth is {r['target_growth']:+.0%}")
@@ -151,7 +151,7 @@ def explain(r: dict, campaigns: pd.DataFrame, log: pd.DataFrame, week, cfg=None)
         value *= r["price_factor"]
     if r["boost"] != 1:
         add("× your action", f"{number(value)} × {number(r['boost'], 2)}", value * r["boost"],
-            "Weekly Sales Plan page: what you decided to do to reach the target")
+            "Weekly Sales Plan page: your actions, sales factor or discount this week")
         value *= r["boost"]
     add("× campaign", f"{number(value)} × {number(r['campaign_uplift'], 2)}", value * r["campaign_uplift"],
         _campaign_source(r, campaigns, log, week, cfg))

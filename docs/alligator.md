@@ -37,7 +37,37 @@ order follow the usual weekly sales and stock grid and are open to change.
   split it over the weeks. The page shows the sales you can make against it, and how much of the gap
   comes from empty stock and how much from a target above expected demand. A target for several lines
   is shared between them by their targets so far. Targets are kept per store, product and color.
-- *Sales trend and stock*, and the *Weekly sales plan* grid with weeks across. Coming weeks are blue.
+- *Sales trend and stock*, over the same weeks.
+- *Weekly sales plan*: a grid with weeks across, first all rows added up, then each item (product and
+  color). Coming weeks are blue. Above it you type, per item and week:
+
+  | You type | Starts at | What it changes |
+  |---|---|---|
+  | Selling price | Full price less the discount of a campaign that week | Sales value, discount %, GP %, and expected sales (below) |
+  | Sales factor × | The effect of the discount you typed, or 1 | Expected sales of that item in that week, and so stock and ship QTY |
+  | Stock target | Demand + buffer + facing | What the DC ships up to, all stores together. For this week it becomes an edit on the Allocation page |
+  | Sales target | The suggested target | Your goal only |
+
+GP % = (price without VAT − cost) ÷ price without VAT. `full_price` holds 7% VAT and `cost` does not. An
+item without a cost gets an estimate, 37.5% of full price, and the page says so. Both numbers are in
+`config/plan.yaml`. An item without a full price is left out of the money totals, with a warning.
+
+What a discount does to sales (`src/rdl/price_effect.py`, settings in `config/plan.yaml`):
+
+- It starts at **× 2**. Every past week in which an item sold at a discount then moves that number: its
+  sales against the full-price weeks within 6 weeks of it. Discounts within 10 points count, the same
+  category fully and others a quarter. An item that sells 20 a week counts fully, a smaller one less, and
+  under 3 a week not at all. The default weighs as much as 2 big discount weeks.
+- A deeper discount never gets less than a smaller one. Under 5% off counts as no discount.
+- Sources: receipt lines imported on the Data page (tab Past sales), later weeks in the weekly sales table
+  with a `price`, and measured price promotions in the campaign sheet. It is worked out again each time any of them
+  changes. The page shows what was seen, what is used, and how far off the guesses are.
+- Campaign weeks and the weeks of Songkran, New Year and Chinese New Year are left out, and so are weeks that sold out, where
+  stock is known. Receipts have no stock, so an item that was marked down while its sizes ran out makes the
+  discount look weaker than it is.
+- On a line with a campaign, a typed price changes money only: the campaign's impact has its discount in it.
+- A campaign only counts for the lines that carry its ID, and an action can be limited to product categories
+  or items. The page warns when a line has a campaign of another category.
 
 How the suggested target (= expected demand) is built (`src/rdl/targets.py`, settings in `config/plan.yaml`):
 
@@ -80,7 +110,16 @@ Not in it yet: the weather forecast.
 **Campaigns.** Each campaign's impact by week, as the calculation uses it, with the button that
 opens the Google Sheet and the steps to connect it.
 
-**Data.** Stock and sales, weekly sales, DC arrivals, Thai holidays and plan history: edit in the table, or download and upload a CSV.
+**Data.** Stock and sales, items and prices, weekly sales, DC arrivals, Thai holidays and plan history: edit in the table, or
+download and upload a CSV. Two imports read Excel files from the shop system (`src/alligator/receipts.py`):
+
+- *Past sales*: receipt lines. Only date, store, receipt number, item, class, units, price and discount type are read;
+  customer names, phones and staff are not. Returns, canceled receipts, staff discounts, shopping bags and
+  gifts are left out. Buy 1 get 1 free counts as 2 units at 50% off. The class decides the category
+  (`config/categories.yaml`).
+- *Item master*: fills empty prices, costs and categories, by SKU or by product name and color.
+
+Both stay in `data/alligator/` on your computer. Never commit them, or numbers learned from them.
 
 It starts with the invented numbers in `examples/weekly_plan/`. Once your stock table has items of
 your own, the example weekly sales and arrivals are no longer used.
