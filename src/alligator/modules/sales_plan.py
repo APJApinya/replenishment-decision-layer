@@ -205,7 +205,7 @@ def target_section(coming: pd.DataFrame, table: pd.DataFrame, factor: pd.DataFra
                    disabled=[c for c in view if c not in ("trend", "holiday", "target")],
                    on_change=targets_changed, args=[changed, weeks, coming],
                    column_config={
-        "week": "week of", "holidays": st.column_config.TextColumn("Thai holidays", width=215),
+        "week": "week of", "holidays": st.column_config.TextColumn("Thai holidays", width=205),
         "campaigns": st.column_config.TextColumn("campaigns", width="small"),
         "trend": n("trend ×", "Sales against this week without holidays or campaigns. You can type here. "
                    "It counts for all products", "%.2f", min_value=0.0, max_value=20.0),
@@ -214,7 +214,7 @@ def target_section(coming: pd.DataFrame, table: pd.DataFrame, factor: pd.DataFra
         "campaign": n("campaign ×", "From the campaign sheet, for the lines shown", "%.2f"),
         "plan": n("suggested", "Expected demand: normal sales × trend × holiday × price × campaign, "
                   "before your own actions"),
-        "added": n("your actions", "Extra demand from what you decided to do, below", "%+.0f"),
+        "added": n("actions", "Extra demand from what you decided to do, below", "%+.0f"),
         "target": n("sales target", "Your target. You can type here", min_value=0, step=1),
         "typed": st.column_config.TextColumn("yours", help="Marked when the target is yours, not the suggestion", width=55),
         "sales": n("can sell", "Sales you can make: expected demand, but never more than the stores hold"),
