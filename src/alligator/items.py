@@ -102,17 +102,28 @@ def _without_campaign(week: pd.Timestamp, item: str) -> list[str]:
                 r["campaign_id"], "" if pd.isna(r["later_campaigns"]) else r["later_campaigns"]), dates, week))]
 
 
-def price_effect() -> PriceEffect:
-    """What past discounts did, learned again from the imported past sales, the weekly sales table
-    and the campaign sheet. The invented examples stop counting once there are real past sales."""
-    past, real = receipts.discount_weeks(), receipts.exists()
+def price_effect(before: bool = False) -> PriceEffect:
+    """The starting effect of a discount, corrected by what discounts did since the user started
+    (storage.learn_from): in the imported sales, the weekly sales table and the campaign sheet.
+    before=True: the discounts before that day instead, for comparison. Invented examples never count."""
     campaigns, log = storage.load_campaigns()
-    if real and storage.settings()["campaigns_from"] == "example":
+    if storage.settings()["campaigns_from"] == "example":
         log = log.head(0)
-    weeks = [past]
-    if not (real and storage.is_example("weekly_sales")):
+    weeks = [receipts.discount_weeks()]
+    if not storage.is_example("weekly_sales"):
         weeks.append(_table_discounts(campaigns, receipts.last_day()))
-    return learn(weeks, log, dict(zip(campaigns["campaign_id"], campaigns["start"])))
+    cfg = {**load_yaml("plan.yaml")["price_effect"], "start": price_start()}
+    all_seen = learn(weeks, log, dict(zip(campaigns["campaign_id"], campaigns["start"])), cfg).seen
+    first = storage.learn_from()
+    week = pd.to_datetime(all_seen["week"])
+    mine = (week >= first) if first is not None else week.isna() & False
+    return PriceEffect(all_seen[~mine if before else mine].reset_index(drop=True), cfg)
+
+
+def price_start() -> dict:
+    """{discount: multiplier} to start from: the settings, or what the user typed over them."""
+    typed = storage.settings()["price_start"]
+    return {d: typed.get(f"{d:g}", x) for d, x in load_yaml("plan.yaml")["price_effect"]["start"].items()}
 
 
 def _table_discounts(campaigns: pd.DataFrame, after) -> pd.DataFrame:

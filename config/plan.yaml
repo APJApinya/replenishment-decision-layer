@@ -52,8 +52,10 @@ targets:
 
 # What a price cut does to sales (rdl/price_effect.py).
 price_effect:
-  default: 2.0             # Apinya's starting point (Dec 2026), until past discounts say otherwise
-  default_counts_as: 2     # the default weighs as much as this many past discount weeks
+  # Where it starts, by discount. Apinya's experience (Dec 2026): 20% off sells x1.5, 50% off x3, deeper more
+  # than that. The levels between and after follow a straight line through those two. Editable on the page.
+  start: {0.1: 1.25, 0.2: 1.5, 0.3: 2.0, 0.4: 2.5, 0.5: 3.0, 0.6: 3.5, 0.7: 4.0, 0.8: 4.5}
+  start_counts_as: 6       # the start weighs as much as this many discount weeks of your own
   smallest_discount: 0.05  # smaller price changes count as no discount
   similar_discount: 0.10   # a past discount is similar within this many points: 10% to 30% for 20%
   other_category: 0.25     # weight of a discount in another category. The same category is 1

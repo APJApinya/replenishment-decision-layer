@@ -467,7 +467,7 @@ def keep_actions(actions: list[dict]) -> None:
 FIELDS = {
     "Selling price": ("price", "%.2f", "Starts at full price, less the discount of a campaign that runs that week. "
                       "The same price counts in every store."),
-    "Sales factor ×": ("factor", "%.2f", "Starts at the effect of the discount you typed, learned from similar past discounts, or "
+    "Sales factor ×": ("factor", "%.2f", "Starts at the effect of the discount you typed (see What a discount does to sales), or "
                        "1. Type your own when you know better: 1.2 = 20% more. It counts on top of trend, holiday "
                        "and campaign."),
     "Stock target": ("stock", "%.0f", "What all stores together should start the week with. The DC ships up to it. "
@@ -550,7 +550,7 @@ def price_note(typed: dict, week: str) -> None:
     """Say what the typed discounts do to expected sales."""
     lifts = {k: x for k, (x, _) in items.price_factors(typed).items() if k[0] >= week}
     if not lifts:
-        st.caption("A price at least 5% below full price raises expected sales, from similar past discounts. "
+        st.caption("A price at least 5% below full price raises expected sales. See below by how much. "
                    "On a campaign week it does not, because the campaign's impact already has its discount in it.")
         return
     show = [f"{i.replace(' | ', ' ')} {pd.Timestamp(w).day} {pd.Timestamp(w):%b} **× {x:.2f}**"
@@ -560,40 +560,81 @@ def price_note(typed: dict, week: str) -> None:
 
 
 def learned() -> None:
-    """The discount effect the engine uses now, and what it rests on."""
+    """The effect of a discount: where it starts, and what the user's own sales changed since."""
     effect = items.price_effect()
-    seen, start = effect.seen, effect.cfg["default"]
-    with st.expander(f"What the engine has learned about discounts ({len(seen)} past discounts)"):
+    seen, first = effect.seen, storage.learn_from()
+    with st.expander(f"What a discount does to sales ({len(seen)} of your own discounts so far)"):
         st.markdown(
-            f"Without history a discount counts as **× {start:g}**. Each past discount week moves that number: first "
-            "those in the same category with a similar discount, other categories a little, and big sellers more than "
-            "small ones. A deeper discount never gets less than a smaller one. It is worked out again whenever sales or "
-            "campaign results change: import past sales on the Data page, tab Past sales, or keep `price` filled in "
-            "under Weekly sales.")
-        if seen.empty:
-            st.caption(f"No past discounts yet, so every discount uses × {start:g}.")
+            "It starts at the numbers below, with a straight line between them. Type over them if you know better.")
+        start = effect.cfg["start"]
+        version = f"price_start_{st.session_state.get('price_start_version', 0)}"
+        st.data_editor(pd.DataFrame([start.values()], columns=[f"{d:.0%} off" for d in start]), key=version,
+                       hide_index=True, width="stretch", on_change=start_changed, args=[version, list(start)],
+                       column_config={f"{d:.0%} off": st.column_config.NumberColumn(format="× %.2f", min_value=0.1,
+                                                                                    max_value=30.0) for d in start})
+        if st.button("Reset these levels", disabled=not storage.settings()["price_start"]):
+            storage.save_settings(price_start={})
+            st.session_state["price_start_version"] = st.session_state.get("price_start_version", 0) + 1
+            st.rerun()
+        st.markdown(
+            f"**Then it follows your own results.** The start weighs as much as {effect.cfg['start_counts_as']} discount "
+            "weeks of a big seller. Each discount week after the day below moves the numbers: first in the same category "
+            "at a similar discount, other categories a little. It is worked out again whenever sales or campaign results "
+            "change, so import new sales on the Data page, tab Past sales, or keep `price` filled in under Weekly sales.")
+        if first is None:
+            st.caption("Only invented example data is in, so nothing is learned from it.")
             return
-        o = effect.overview()
-        pct = lambda x: f"{x:.0%}"
-        st.dataframe(pd.DataFrame({
-            "category": o["category"], "discount": [f"{pct(a)} to {pct(b)}" for a, b in zip(o["low"], o["high"])],
-            "past discounts": o["weeks"], "sales went up": o["seen"], "engine uses": o["used"]}), hide_index=True,
-            width="stretch", column_config={
-                "sales went up": st.column_config.NumberColumn("sales went up", format="× %.2f", help="On average, "
-                                                               "against the full-price weeks around it"),
-                "engine uses": st.column_config.NumberColumn("engine uses", format="× %.2f", help="After the default "
-                                                             "and similar discounts in other categories")})
-        miss, plain = effect.miss()
-        st.caption(f"Check: guessing each past discount from the others is on average × {miss:.2f} off, against "
-                   f"× {plain:.2f} with × {start:g} for everything." + (" With so few discounts, this can still change a lot."
-                                                          if len(seen) < 20 else ""))
-        table = seen.assign(week=[f"{w:%Y-%m-%d}" if pd.notna(w) else "" for w in seen["week"]],
-                            discount=seen["discount"] * 100, item=seen["item"].str.replace(" | ", ", "))
-        st.dataframe(table.sort_values("week", ascending=False), hide_index=True, width="stretch",
-                     height=min(38 + 35 * len(table), 300), column_config={
-            "discount": st.column_config.NumberColumn("discount", format="%.0f%%"),
-            "normal": st.column_config.NumberColumn("normal sales a week", format="%.0f"),
-            "lift": st.column_config.NumberColumn("sales went up", format="× %.2f")})
+        day = st.date_input("Learn from sales since", first, key=f"learn_{first:%Y%m%d}", format="DD/MM/YYYY",
+                            help="Earlier sales are only shown for comparison")
+        if day and pd.Timestamp(day) != first:
+            storage.save_settings(learn_from=f"{day:%Y-%m-%d}")
+            next_targets()
+            st.rerun()
+        if seen.empty:
+            st.caption("No discounts since that day yet, so the engine uses the start.")
+        else:
+            seen_table(effect, True)
+            miss, plain = effect.miss()
+            st.caption(f"Check: guessing each of your discounts from the others is on average × {miss:.2f} off, against "
+                       f"× {plain:.2f} with the start alone."
+                       + (" With so few discounts, this can still change a lot." if len(seen) < 20 else ""))
+        old = items.price_effect(before=True)
+        if len(old.seen) and st.toggle(f"Compare with {len(old.seen):,} earlier discounts (not used)", key="old_discounts"):
+            seen_table(old, False)
+
+
+def seen_table(effect, used: bool) -> None:
+    o = effect.overview()
+    table = pd.DataFrame({
+        "category": o["category"], "discount": [f"{a:.0%} to {b:.0%}" for a, b in zip(o["low"], o["high"])],
+        "discount weeks": o["weeks"], "start": effect.start(o["discount"]), "sales went up": o["seen"]})
+    if used:
+        table["engine uses"] = o["used"]
+    st.dataframe(table, hide_index=True, width="stretch", column_config={
+        "start": st.column_config.NumberColumn(format="× %.2f"),
+        "sales went up": st.column_config.NumberColumn(format="× %.2f", help="On average, against the full-price weeks "
+                                                       "around it"),
+        "engine uses": st.column_config.NumberColumn(format="× %.2f", help="After the start and similar discounts in "
+                                                     "other categories")})
+    seen = effect.seen
+    each = seen.assign(week=[f"{w:%Y-%m-%d}" if pd.notna(w) else "" for w in seen["week"]],
+                       discount=seen["discount"] * 100, item=seen["item"].str.replace(" | ", ", "))
+    st.dataframe(each.sort_values("week", ascending=False), hide_index=True, width="stretch",
+                 height=min(38 + 35 * len(each), 300), column_config={
+        "discount": st.column_config.NumberColumn("discount", format="%.0f%%"),
+        "normal": st.column_config.NumberColumn("normal sales a week", format="%.0f"),
+        "lift": st.column_config.NumberColumn("sales went up", format="× %.2f")})
+
+
+def start_changed(name: str, levels: list) -> None:
+    typed = dict(storage.settings()["price_start"])
+    for cells in st.session_state[name]["edited_rows"].values():
+        for column, value in cells.items():
+            key = f"{next(d for d in levels if f'{d:.0%} off' == column):g}"
+            typed.pop(key, None) if value is None else typed.update({key: float(value)})
+    storage.save_settings(price_start=typed)
+    st.session_state["price_start_version"] = st.session_state.get("price_start_version", 0) + 1
+    next_targets()
 
 
 def items_changed(name: str, field: str, weeks: list, index: list, rows: pd.DataFrame, week: str) -> None:

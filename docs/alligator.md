@@ -54,14 +54,20 @@ item without a cost gets an estimate, 37.5% of full price, and the page says so.
 
 What a discount does to sales (`src/rdl/price_effect.py`, settings in `config/plan.yaml`):
 
-- It starts at **× 2**. Every past week in which an item sold at a discount then moves that number: its
-  sales against the full-price weeks within 6 weeks of it. Discounts within 10 points count, the same
-  category fully and others a quarter. An item that sells 20 a week counts fully, a smaller one less, and
-  under 3 a week not at all. The default weighs as much as 2 big discount weeks.
+- It starts from the planner's experience: 20% off sells **× 1.5** and 50% off **× 3**, with a straight line
+  between and after: 10% × 1.25, 30% × 2, 40% × 2.5, 60% × 3.5, 70% × 4, 80% and more × 4.5. Every level can be
+  typed over on the page.
+- Then it follows your own results. Each week in which an item sold at a discount is compared with the
+  full-price weeks within 6 weeks of it, and moves the effect up or down from the start. Discounts within 10
+  points count, the same category fully and others a quarter. An item that sells 20 a week counts fully, a
+  smaller one less, and under 3 a week not at all. The start weighs as much as 6 big discount weeks.
+- Only sales since *Learn from sales since* count. That day is set when your own data first comes in, and can be
+  changed on the page. Earlier sales are shown for comparison and change nothing.
 - A deeper discount never gets less than a smaller one. Under 5% off counts as no discount.
 - Sources: receipt lines imported on the Data page (tab Past sales), later weeks in the weekly sales table
   with a `price`, and measured price promotions in the campaign sheet. It is worked out again each time any of them
   changes. The page shows what was seen, what is used, and how far off the guesses are.
+  The invented examples teach nothing.
 - Campaign weeks and the weeks of Songkran, New Year and Chinese New Year are left out, and so are weeks that sold out, where
   stock is known. Receipts have no stock, so an item that was marked down while its sizes ran out makes the
   discount look weaker than it is.

@@ -515,7 +515,8 @@ def past_sales() -> None:
         boxes[0].metric("Units sold", f"{df['units'].sum():,.0f}")
         boxes[1].metric("From", f"{df['day'].min():%d %b %Y}")
         boxes[2].metric("To", f"{df['day'].max():%d %b %Y}")
-        st.caption("See what the engine learned from it on the Weekly Sales Plan page, under Weekly sales plan. "
+        st.caption("Sales from before you started are only for comparison. See what the engine learned since then on the "
+                   "Weekly Sales Plan page, under What a discount does to sales. "
                    "Import a new file every week or month to keep it up to date.")
     files = st.file_uploader("Sales files", type=["xlsx", "csv"], accept_multiple_files=True,
                              key=f"past_file_{st.session_state.get('past_version', 0)}",

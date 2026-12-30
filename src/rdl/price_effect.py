@@ -1,4 +1,4 @@
-"""How much more sells at a discount, learned from past weeks.
+"""How much more sells at a discount: a starting effect per discount, corrected by past weeks.
 
 Every discounted week in the sales history is one piece of evidence: its sales against
 the full-price weeks around it. Measured price promotions in the campaign sheet count too.
@@ -60,23 +60,30 @@ class PriceEffect:
     def __post_init__(self):
         self._off = self.seen["discount"].to_numpy(dtype=float)
         self._lift = self.seen["lift"].to_numpy(dtype=float)
+        # What is learned is how far real lifts are above or below the starting effect.
+        self._ratio = self._lift / self.start(self._off)
         # A big seller says more than an item that sells three a week.
         self._vote = (self.seen["normal"].to_numpy(dtype=float) / self.cfg["full_vote"]).clip(0, 1)
         self._vote[np.isnan(self._vote)] = 1
         self._category = self.seen["category"].astype(str).str.lower().to_numpy(dtype=object)
         self._points, self._sums = np.unique(self._off.round(2)), {}
 
+    def start(self, discount):
+        """The starting effect, on straight lines between the levels in the settings."""
+        level = sorted(self.cfg["start"].items())
+        return np.interp(discount, [0, *(d for d, _ in level)], [1, *(x for _, x in level)])
+
     def _near(self, discounts: np.ndarray, i=slice(None)) -> np.ndarray:
         """Per discount asked (row) and past discount (column): is it similar?"""
         return abs(self._off[i] - discounts[:, None]) <= self.cfg["similar_discount"] + 1e-9
 
     def _average(self, discounts: np.ndarray, category: str, skip=None) -> np.ndarray:
-        """Past lifts at similar discounts, averaged together with the default."""
+        """The starting effect, corrected by the past lifts at similar discounts."""
         w = np.where(self._category == category, 1.0, self.cfg["other_category"]) * self._vote
         known = discounts is self._points
         if not (known and category in self._sums):
             near = self._near(discounts)
-            sums = near @ (w * self._lift), near @ w
+            sums = near @ (w * self._ratio), near @ w
             if known:
                 self._sums[category] = sums
         else:
@@ -84,9 +91,9 @@ class PriceEffect:
         total, votes = sums
         if skip is not None:
             mine = self._near(discounts, [skip])[:, 0] * w[skip]
-            total, votes = total - mine * self._lift[skip], votes - mine
-        k = self.cfg["default_counts_as"]
-        return (k * self.cfg["default"] + total) / (k + votes)
+            total, votes = total - mine * self._ratio[skip], votes - mine
+        k = self.cfg["start_counts_as"]
+        return self.start(discounts) * (k + total) / (k + votes)
 
     def lift(self, discount: float, category=None, skip=None) -> float:
         """Sales multiplier at this discount. A deeper discount never gets less than a smaller one,
@@ -112,14 +119,14 @@ class PriceEffect:
 
     def miss(self) -> tuple[float, float]:
         """Average miss on past discounts, as a multiple of normal sales: each guessed from the others,
-        and with the default alone."""
+        and with the starting effect alone."""
         if self.seen.empty:
             return np.nan, np.nan
         latest = range(max(len(self.seen) - 200, 0), len(self.seen))
         real, vote = self._lift[latest], self._vote[latest]
         guess = np.array([self.lift(self._off[i], self._category[i], i) for i in latest])
         off = lambda x: float(np.average(abs(x - real), weights=vote))
-        return off(guess), off(self.cfg["default"])
+        return off(guess), off(self.start(self._off[latest]))
 
 
 def learn(weeks: list[pd.DataFrame], log: pd.DataFrame, start: dict, settings: dict | None = None) -> PriceEffect:

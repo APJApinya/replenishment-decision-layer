@@ -51,12 +51,25 @@ def _read_json(name: str) -> dict:
 
 
 def settings() -> dict:
-    return {"week": EXAMPLE_WEEK, "sheet_link": "", "campaigns_from": "example", "read_at": "",
+    return {"week": EXAMPLE_WEEK, "sheet_link": "", "campaigns_from": "example", "read_at": "", "learn_from": "", "price_start": {},
             **_read_json("settings.json")}
 
 
 def save_settings(**changes) -> None:
     _write(folder() / "settings.json", json.dumps({**settings(), **changes}, indent=2))
+
+
+def learn_from() -> pd.Timestamp | None:
+    """Discounts from this day on teach the engine. It starts the day the user's own data comes in, so
+    older sales are only for comparison. None while everything is an example."""
+    s = settings()
+    if not s["learn_from"]:
+        if s["campaigns_from"] == "example" and not _own("weekly_sales") and not _own("past_sales"):
+            return None
+        first = min(pd.Timestamp(s["week"]), pd.Timestamp.now().normalize())
+        save_settings(learn_from=f"{first:%Y-%m-%d}")
+        return first
+    return pd.Timestamp(s["learn_from"])
 
 
 def edits(week: str) -> dict:

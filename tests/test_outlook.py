@@ -590,28 +590,52 @@ def _learn(history, **kw):
     return price_effect.learn([price_effect.discount_weeks(history, **kw)], log.head(0), {})
 
 
-def test_two_times_until_there_is_history_then_the_history_takes_over():
-    assert _learn(_history({})).lift(0.2, "tops") == _learn(_history({})).lift(0.6, "tops") == 2
-    one = _learn(_history({5: (0.2, 150)}))
-    many = _learn(_history({n: (0.2, 150) for n in (2, 5, 8, 11, 14, 17)}))
-    assert 2 > one.lift(0.2, "tops") > many.lift(0.2, "tops") > 1.5
-    assert many.lift(0.2, "tops") == pytest.approx((2 * 2 + 6 * 1.5) / 8)
-    # 20% and 60% off are learned apart, and 60% sells more.
-    both = _learn(_history({**{n: (0.2, 150) for n in (2, 5, 8)}, **{n: (0.6, 400) for n in (11, 14, 17)}}))
-    assert both.lift(0.2, "tops") < 1.8 and both.lift(0.6, "tops") > 2.9
-    assert both.lift(0.04, "tops") == 1 and both.lift(-0.1, "tops") == 1
+def _own_data(since="2026-01-01"):
+    """The example weekly sales and campaigns as if they were the user's own."""
+    storage.save("weekly_sales", storage.load("weekly_sales"))
+    storage.save_settings(learn_from=since)
+
+
+def test_the_effect_starts_at_the_users_levels_and_follows_the_discount():
+    e = items.price_effect()
+    assert e.seen.empty                             # invented examples teach nothing
+    assert [e.lift(d, "tops") for d in (0.04, 0.1, 0.2, 0.35, 0.5)] == pytest.approx([1, 1.25, 1.5, 2.25, 3])
+    assert e.lift(0.6, "tops") > 3 and e.lift(0.9, "tops") == e.lift(0.8, "tops")
+    storage.save_settings(price_start={"0.2": 1.8})
+    assert items.price_effect().lift(0.2, "tops") == 1.8
+
+
+def test_own_results_move_the_effect():
+    one = _learn(_history({5: (0.2, 120)}))
+    many = _learn(_history({n: (0.2, 120) for n in (2, 5, 8, 11, 14, 17)}))
+    assert 1.5 > one.lift(0.2, "tops") > many.lift(0.2, "tops") == pytest.approx((1.5 + 1.2) / 2)
+    # What 20% off did says a little about 30% off, and nothing about 50% off.
+    assert many.lift(0.3, "tops") == pytest.approx(2 * 0.9) and many.lift(0.5, "tops") == 3
 
 
 def test_a_deeper_discount_never_sells_less():
+    _own_data()
     e = items.price_effect()
+    assert len(e.seen) == 4
     for c in ("tops", "bottoms", "accessories", "new"):
         lifts = [e.lift(d, c) for d in np.unique(e.seen["discount"].round(2))]
         assert lifts == sorted(lifts) and e.lift(0.08, c) <= lifts[0] and e.lift(0.7, c) >= lifts[-1]
 
 
+def test_sales_before_the_start_are_only_for_comparison():
+    _own_data(since="2027-01-15")
+    now, old = items.price_effect(), items.price_effect(before=True)
+    assert len(now.seen) == 2 and len(old.seen) == 2 and old.seen["week"].max() < pd.Timestamp("2027-01-15")
+    # Without a date it is the plan week or today, whichever is first, and it stays there.
+    storage.save_settings(learn_from="", week="2026-01-05")
+    assert storage.learn_from() == pd.Timestamp("2026-01-05")
+    storage.save_settings(week=WEEK)
+    assert storage.learn_from() == pd.Timestamp("2026-01-05")
+
+
 def test_another_category_counts_less():
-    e = _learn(_history({n: (0.2, 150) for n in (2, 5, 8, 11)}))
-    assert e.lift(0.2, "tops") < e.lift(0.2, "bottoms") < 2
+    e = _learn(_history({n: (0.2, 120) for n in (2, 5, 8, 11)}))
+    assert e.lift(0.2, "tops") < e.lift(0.2, "bottoms") < 1.5
 
 
 def test_sold_out_and_skipped_weeks_teach_nothing():
@@ -621,9 +645,9 @@ def test_sold_out_and_skipped_weeks_teach_nothing():
 
 
 def test_a_new_week_of_sales_updates_what_the_engine_knows():
+    _own_data()
     before = items.price_effect()
-    # From the example: four discounts in the sales table, three measured promotions in the sheet.
-    assert before.seen["source"].value_counts().to_dict() == {"sales history": 4, "campaign sheet": 3}
+    assert before.seen["source"].value_counts().to_dict() == {"sales history": 4}
     weekly = storage.load("weekly_sales")
     mine = (weekly["week"] == "2027-02-15") & (weekly["style"] == "Example tee") & (weekly["color"] == "Black")
     weekly.loc[mine, "price"], weekly.loc[mine, "sales"] = 312, weekly.loc[mine, "sales"] * 4
@@ -638,7 +662,7 @@ def test_the_page_shows_the_effect_of_a_typed_discount():
     items.revise("price", {("2027-04-05", TEE_BLACK): 300}, WEEK)
     at = _open()
     assert not at.exception and any("Your discounts raise expected sales: Example tee Black 5 Apr" in x.value for x in at.info)
-    assert any("learned about discounts (7 past" in e.label for e in at.expander)
+    assert any("does to sales (0 of your own" in e.label for e in at.expander)
 
 
 def test_small_sellers_count_less_and_tiny_ones_not():
@@ -646,7 +670,7 @@ def test_small_sellers_count_less_and_tiny_ones_not():
     assert _learn(_history(deal, base=2)).seen.empty
     small = _learn(_history(deal, base=5)).lift(0.2, "tops")
     big = _learn(_history({n: (0.2, 100) for n in deal}, base=100)).lift(0.2, "tops")
-    assert big < small < 2
+    assert big < small < 1.5
 
 
 # --- Past sales from the shop system ---
@@ -676,13 +700,14 @@ def test_receipts_teach_the_engine_and_leave_customers_out(tmp_path):
     raw = receipts.read(path, path.name)
     assert "SECRET" not in raw.to_string()
     receipts.add(receipts.tidy(raw))
-    e = items.price_effect()
     # The invented examples no longer count.
+    storage.save_settings(learn_from="2026-01-01")
+    e = items.price_effect()
     assert set(e.seen["source"]) == {"past sales"} and len(e.seen) == 2
     assert e.seen["lift"].tolist() == pytest.approx([3, 3]) and set(e.seen["category"]) == {"tops"}
-    assert 2 < e.lift(0.5, "tops") < 3
+    assert e.lift(0.5, "tops") == pytest.approx(3)
     at = _open()
-    assert not at.exception and any("(2 past discounts)" in x.label for x in at.expander)
+    assert not at.exception and any("(2 of your own discounts so far)" in x.label for x in at.expander)
 
 
 def test_what_is_not_a_sale_is_left_out():
