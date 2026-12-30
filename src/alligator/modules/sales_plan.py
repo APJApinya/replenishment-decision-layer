@@ -543,7 +543,7 @@ def plan_by_item(coming: pd.DataFrame, whole: pd.DataFrame, total: pd.DataFrame,
     if field == "price":
         price_note(typed, week)
     if field in ("price", "factor"):
-        learned()
+        learned(list(whole.loc[whole["color"] != NEW_COLOR, "style"].unique()))
 
 
 def price_note(typed: dict, week: str) -> None:
@@ -559,13 +559,13 @@ def price_note(typed: dict, week: str) -> None:
             + (f" and {len(show) - 6} more" if len(show) > 6 else "") + ". To use your own number, change Sales factor ×.")
 
 
-def learned() -> None:
+def learned(products: list[str]) -> None:
     """The effect of a discount: where it starts, and what the user's own sales changed since."""
     effect = items.price_effect()
     seen, first = effect.seen, storage.learn_from()
     with st.expander(f"What a discount does to sales ({len(seen)} of your own discounts so far)"):
         st.markdown(
-            "It starts at the numbers below, with a straight line between them. Type over them if you know better.")
+            "**Overall.** It starts at the numbers below, with a straight line between them. Type over them if you know better.")
         start = effect.cfg["start"]
         version = f"price_start_{st.session_state.get('price_start_version', 0)}"
         st.data_editor(pd.DataFrame([start.values()], columns=[f"{d:.0%} off" for d in start]), key=version,
@@ -576,8 +576,9 @@ def learned() -> None:
             storage.save_settings(price_start={})
             st.session_state["price_start_version"] = st.session_state.get("price_start_version", 0) + 1
             st.rerun()
+        product_table(products)
         st.markdown(
-            f"**Then it follows your own results.** The start weighs as much as {effect.cfg['start_counts_as']} discount "
+            f"**The overall numbers then follow your own results.** The start weighs as much as {effect.cfg['start_counts_as']} discount "
             "weeks of a big seller. Each discount week after the day below moves the numbers: first in the same category "
             "at a similar discount, other categories a little. It is worked out again whenever sales or campaign results "
             "change, so import new sales on the Data page, tab Past sales, or keep `price` filled in under Weekly sales.")
@@ -601,6 +602,44 @@ def learned() -> None:
         old = items.price_effect(before=True)
         if len(old.seen) and st.toggle(f"Compare with {len(old.seen):,} earlier discounts (not used)", key="old_discounts"):
             seen_table(old, False)
+
+
+def product_table(products: list[str]) -> None:
+    """A product can react more or less to a discount than the rest."""
+    st.markdown("**By product.** Type over a level when a product reacts more or less than the rest, such as a hero "
+                "product. Its other levels move along. Products you don't touch follow the overall numbers. It counts "
+                "for every color and every week.")
+    typed = storage.revised("product_effect")
+    table = items.product_effects(products)
+    levels = list(table.columns)
+    names = [f"{d:.0%} off" for d in levels]
+    view = table.set_axis(names, axis=1).rename_axis("product").reset_index()
+    view["yours"] = [", ".join(f"{float(d):.0%}" for d in sorted(typed.get(p, {}), key=float)) for p in products]
+    version = f"product_effect_{st.session_state.get('price_start_version', 0)}_{hash(tuple(products))}"
+    st.data_editor(view, key=version, hide_index=True, width="stretch", disabled=["product", "yours"],
+                   height=min(38 + 35 * len(view), 400), row_height=35, on_change=product_changed,
+                   args=[version, products, levels], column_config={
+        "yours": st.column_config.TextColumn("yours", help="The levels you typed. The others follow from them"),
+        **{n: st.column_config.NumberColumn(format="× %.2f", min_value=0.1, max_value=30.0) for n in names}})
+    text, button = st.columns([4, 1.4], vertical_alignment="center")
+    text.caption("Empty a cell to go back to the overall number.")
+    if button.button("Reset these products", width="stretch", disabled=not any(typed.get(p) for p in products)):
+        storage.save_revised("product_effect", {p: v for p, v in typed.items() if p not in products})
+        st.session_state["price_start_version"] = st.session_state.get("price_start_version", 0) + 1
+        next_targets()
+        st.rerun()
+
+
+def product_changed(name: str, products: list, levels: list) -> None:
+    typed = storage.revised("product_effect")
+    key = {f"{d:.0%} off": f"{d:g}" for d in levels}
+    for row, cells in st.session_state[name]["edited_rows"].items():
+        mine = typed.setdefault(products[int(row)], {})
+        for column, value in cells.items():
+            mine.pop(key[column], None) if value is None else mine.update({key[column]: float(value)})
+    storage.save_revised("product_effect", typed)
+    st.session_state["price_start_version"] = st.session_state.get("price_start_version", 0) + 1
+    next_targets()
 
 
 def seen_table(effect, used: bool) -> None:

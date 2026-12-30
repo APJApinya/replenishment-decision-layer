@@ -60,7 +60,7 @@ def price_factors(typed: dict) -> dict:
     for (w, item), (discount, category) in off.items():
         keys = _without_campaign(pd.Timestamp(w), item)
         if keys:
-            out[(w, item)] = (effect.lift(discount, category), keys)
+            out[(w, item)] = (product_lift(effect, item, discount, category), keys)
     return out
 
 
@@ -78,7 +78,7 @@ def last_week_discounts(typed: dict) -> list[tuple]:
     if not off:
         return []
     effect = price_effect()
-    return [(name, i, effect.lift(d, full[i][1]), [k]) for i, k, d in off]
+    return [(name, i, product_lift(effect, i, d, full[i][1]), [k]) for i, k, d in off]
 
 
 def _is_discount(x: float) -> bool:
@@ -118,6 +118,30 @@ def price_effect(before: bool = False) -> PriceEffect:
     week = pd.to_datetime(all_seen["week"])
     mine = (week >= first) if first is not None else week.isna() & False
     return PriceEffect(all_seen[~mine if before else mine].reset_index(drop=True), cfg)
+
+
+def product_lift(effect: PriceEffect, item: str, discount: float, category) -> float:
+    """The overall effect for the category, or the product's own where the user typed one.
+
+    Kept in product_effect.json: {style: {"0.2": 2.0}}. A typed level holds exactly. The product's other
+    levels keep the same distance to the overall ones: x2 where the overall is x1.5 is a third more
+    at every discount. Between two typed levels that distance changes in a straight line.
+    """
+    overall = effect.lift(discount, category)
+    typed = storage.revised("product_effect").get(item.split(" | ")[0])
+    if not typed or overall == 1 and discount < effect.cfg["smallest_discount"] - 1e-9:
+        return overall
+    levels = sorted((float(d), x) for d, x in typed.items())
+    apart = np.interp(discount, [d for d, _ in levels], [x / effect.lift(d, category) for d, x in levels])
+    return float(max(overall * apart, min(1, *(x for _, x in levels))))
+
+
+def product_effects(products: list[str]) -> pd.DataFrame:
+    """Products down, discount levels across: the multiplier in use."""
+    effect, levels = price_effect(), list(price_start())
+    info = storage.load("items").drop_duplicates("style").set_index("style")["category"].to_dict()
+    return pd.DataFrame([[product_lift(effect, f"{p} | ", d, info.get(p)) for d in levels] for p in products],
+                        index=products, columns=levels)
 
 
 def price_start() -> dict:

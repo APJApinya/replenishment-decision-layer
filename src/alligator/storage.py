@@ -84,7 +84,7 @@ def save_edits(week: str, changes: dict) -> None:
 
 def revised(name: str) -> dict:
     """What the user typed over the suggestions, by week start:
-    `items` (alligator.items), `targets` {week: {line key: units}} or `factors` {week: {"trend": x, "holiday": x}}."""
+    `items` (alligator.items), `product_effect` (by product, not week), `targets` {week: {line key: units}} or `factors` {week: {"trend": x, "holiday": x}}."""
     return _read_json(f"{name}.json")
 
 

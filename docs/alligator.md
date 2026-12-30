@@ -61,6 +61,10 @@ What a discount does to sales (`src/rdl/price_effect.py`, settings in `config/pl
   full-price weeks within 6 weeks of it, and moves the effect up or down from the start. Discounts within 10
   points count, the same category fully and others a quarter. An item that sells 20 a week counts fully, a
   smaller one less, and under 3 a week not at all. The start weighs as much as 6 big discount weeks.
+- A product can have its own levels, for example × 2 at 20% off for a hero product and × 1.25 for another. A
+  typed level holds as typed, for every color and week. The product's other levels keep the same distance to the
+  overall ones (× 2 against × 1.5 is a third more, so 50% off becomes × 4), but not below × 1. A sales factor typed
+  for one item and week still comes first.
 - Only sales since *Learn from sales since* count. That day is set when your own data first comes in, and can be
   changed on the page. Earlier sales are shown for comparison and change nothing.
 - A deeper discount never gets less than a smaller one. Under 5% off counts as no discount.

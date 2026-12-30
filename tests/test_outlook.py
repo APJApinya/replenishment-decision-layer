@@ -605,6 +605,28 @@ def test_the_effect_starts_at_the_users_levels_and_follows_the_discount():
     assert items.price_effect().lift(0.2, "tops") == 1.8
 
 
+def test_a_product_can_react_more_or_less_than_the_rest():
+    storage.save_revised("product_effect", {"Example tee": {"0.2": 2.0}, "Example jeans": {"0.2": 1.25}})
+    typed = {"2027-04-05": {TEE_BLACK: {"price": 312}, JEANS: {"price": 792}, BAG_RED: {"price": 1032}}}
+    got = {i: x for (_, i), (x, _) in items.price_factors(typed).items()}
+    assert got == pytest.approx({TEE_BLACK: 2, JEANS: 1.25, BAG_RED: 1.5})
+    t = items.product_effects(["Example tee", "Example jeans", "Example bag"])
+    assert t[0.5].tolist() == pytest.approx([4, 2.5, 3]) and t.loc["Example jeans", 0.1] == pytest.approx(1.25 / 1.2)
+    # The expected sales follow, and a factor for one week still comes first.
+    plain, own = _items({})[0], _items(typed)[0]
+    assert _line(own, TEE_A)["plan"].iloc[5] == pytest.approx(2 * _line(plain, TEE_A)["plan"].iloc[5], abs=1)
+    typed["2027-04-05"][TEE_BLACK]["factor"] = 1.1
+    assert ("2027-04-05", TEE_BLACK) not in items.price_factors(typed)
+    # Two typed levels hold, and the overall numbers can move without moving them.
+    storage.save_revised("product_effect", {"Example tee": {"0.2": 2.0, "0.5": 2.4}})
+    storage.save_settings(price_start={"0.2": 1.8})
+    t = items.product_effects(["Example tee"]).iloc[0]
+    assert t[0.2] == pytest.approx(2) and t[0.5] == pytest.approx(2.4) and 2 < t[0.3] < 2.4
+    assert items.product_lift(items.price_effect(), TEE_BLACK, 0.03, "tops") == 1
+    at = _open()
+    assert not at.exception
+
+
 def test_own_results_move_the_effect():
     one = _learn(_history({5: (0.2, 120)}))
     many = _learn(_history({n: (0.2, 120) for n in (2, 5, 8, 11, 14, 17)}))
