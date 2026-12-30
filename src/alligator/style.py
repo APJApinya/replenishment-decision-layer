@@ -38,18 +38,29 @@ div[data-testid="stLayoutWrapper"]:has(> .st-key-tiles), .st-key-tiles_wrap
     for k, c in TILES.items()) + """
 .st-key-reset button {background: #e5e5e5}
 /* Weekly sales plan: weeks across, coming weeks shaded, first column stays in view. */
-.hk {overflow-x: auto; background: #fff; border: 1px solid #1a1a1a; border-radius: 8px}
+.hk {overflow: auto; max-height: 85vh; background: #fff; border: 1px solid #1a1a1a; border-radius: 8px}
 .hk table {border-collapse: separate; border-spacing: 0; font-size: .82rem; width: 100%; margin: 0;
   font-variant-numeric: tabular-nums}
 .hk th, .hk td {padding: .3rem .6rem; text-align: right; white-space: nowrap; border: 0;
   border-bottom: 1px solid #e7e7e7; color: #1a1a1a; font-weight: 400}
 .hk th:first-child {position: sticky; left: 0; background: #fff; text-align: left; z-index: 1;
   border-right: 1px solid #c2c2c2}
-.hk thead th {font-weight: 700}
+.hk thead th {font-weight: 700; position: sticky; top: 0; z-index: 2; background: #fff}
+.hk thead th.f {background: #eef5fd}
+.hk thead th:first-child {z-index: 3}
 .hk small {color: #666; font-weight: 400}
 .hk .f {background: #eef5fd}
 .hk .b th, .hk .b td {font-weight: 700}
 .hk .s th, .hk .s td {background: #f2f2f2; font-weight: 700}
+.hk .e {cursor: pointer; text-decoration: underline dotted #8aa4c4; text-underline-offset: 3px}
+.hk .e:hover, .hk .e:focus {box-shadow: inset 0 0 0 1px #257de0; outline: 0}
+.hk .e[data-own] {color: #1d5fb8; font-weight: 700; text-decoration-style: solid}
+.hk .s td {text-align: left}
+.hk .e.on {padding: 0}
+.hk .e.wait {opacity: .5}
+.hk .e input {width: 4.2rem; font: inherit; text-align: right; border: 0; outline: 0; box-shadow: inset 0 0 0 2px #d92d20; background: #fff; padding: .25rem .4rem}
+.hk .lv {position: sticky; left: 13rem; display: inline-flex; gap: .9rem; font-weight: 400; color: #555}
+.hk .lv .e {padding: .1rem .2rem; font-weight: 600}
 .hk td.bad {background: #fee2e2; font-weight: 700}
 .st-key-card, .st-key-card_trend, .st-key-card_plan {background: #fff; border-radius: 16px; padding: 1.2rem 1.4rem}
 </style>"""

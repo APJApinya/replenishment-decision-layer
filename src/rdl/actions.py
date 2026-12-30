@@ -7,6 +7,7 @@ Shipping more does not raise sales by itself. One of these has to change first:
 An action is a dict: kind, name, start (YYYY-MM-DD), weeks, and
   campaign, layout: keys (lines "store | style | color"), impact (sales multiplier)
   campaign: fade (share of the extra sales left each week). layout: facing (multiplier)
+  campaign_typed: keys, impact (used for that one week instead of the campaign's own impact)
   new: sales (expected units a week), units (bought in total)
 """
 from __future__ import annotations
@@ -30,13 +31,19 @@ def in_week(action: dict, week) -> float:
 
 
 def effect(actions: list[dict], keys, week) -> pd.DataFrame:
-    """Per line: `boost` on sales and `facing` on the shelf in the week from `week`. Actions multiply."""
+    """Per line: `boost` on sales and `facing` on the shelf in the week from `week`. Actions multiply.
+    `campaign`: the planner's own campaign impact, or empty."""
     keys = pd.Series(list(keys), dtype="string")
-    out = pd.DataFrame({"boost": np.ones(len(keys)), "facing": np.ones(len(keys))})
+    out = pd.DataFrame({"boost": np.ones(len(keys)), "facing": np.ones(len(keys)),
+                        "campaign": np.full(len(keys), np.nan)})
     for a in actions:
         if a["kind"] == "new":
             continue
         mine = keys.isin(a["keys"]).to_numpy()
+        if a["kind"] == "campaign_typed":
+            if abs((pd.Timestamp(week) - pd.Timestamp(a["start"])).days) <= 3:
+                out.loc[mine, "campaign"] = a["impact"]
+            continue
         out.loc[mine, "boost"] *= in_week(a, week)
         if a["kind"] == "layout":
             out.loc[mine, "facing"] *= impact_in_week(a["start"], last_day(a), np.full(a["weeks"], a["facing"]), week)
@@ -47,7 +54,7 @@ def with_effect(lines: pd.DataFrame, e: pd.DataFrame) -> pd.DataFrame:
     """Lines with the actions in them, ready for plan_lines."""
     boost, facing = e["boost"].to_numpy(), e["facing"].to_numpy()
     return lines.assign(price_factor=lines["price_factor"] * boost, full_facing=lines["full_facing"] * facing,
-                        min_facing=lines["min_facing"] * facing)
+                        min_facing=lines["min_facing"] * facing, campaign_typed=e["campaign"].to_numpy())
 
 
 def new_items(actions: list[dict], week, weeks: int) -> pd.DataFrame:

@@ -28,9 +28,13 @@ def calculate(lines, campaigns, log, history, week, cfg=None, actions=()) -> pd.
     known = lines["campaign_id"].isin(campaigns["campaign_id"])
     names = [line_key(r) for r in lines.to_dict("records")]
     now = effect(actions, names, week)
-    before = effect(actions, names, pd.Timestamp(week) - pd.Timedelta(days=7))["boost"].to_numpy()
+    before = effect(actions, names, pd.Timestamp(week) - pd.Timedelta(days=7))
+    campaign_before, before = before["campaign"].to_numpy(), before["boost"].to_numpy()
+    # × 0 says nothing about a normal week, so last week's sales stay as they are.
+    campaign_before, before = np.where(campaign_before == 0, 1, campaign_before), np.where(before == 0, 1, before)
     out = plan_lines(with_effect(lines, now).assign(
-        campaign_id=lines["campaign_id"].where(known), last_week_sales=lines["last_week_sales"] / before),
+        campaign_id=lines["campaign_id"].where(known), last_week_sales=lines["last_week_sales"] / before,
+        campaign_typed_before=campaign_before),
         campaigns, log, history, week, cfg)
     # Show what the user entered. The effect has its own columns.
     typed = lines["sales_before_campaign"].notna()
@@ -137,7 +141,7 @@ def explain(r: dict, campaigns: pd.DataFrame, log: pd.DataFrame, week, cfg=None)
         if r["last_week_uplift"] != 1:
             lifted, normal = normal, normal / r["last_week_uplift"]
             add("Take out last week's campaign", f"{number(lifted)} ÷ {number(r['last_week_uplift'], 2)}",
-                normal, "Campaign sheet: the impact in last week's dates")
+                normal, "Campaign sheet, or your own number: the impact in last week's dates")
     if r["last_boost"] != 1:
         boosted, normal = normal, normal / r["last_boost"]
         add("Take out last week's action", f"{number(boosted)} ÷ {number(r['last_boost'], 2)}", normal,
@@ -197,6 +201,8 @@ def explain(r: dict, campaigns: pd.DataFrame, log: pd.DataFrame, week, cfg=None)
 
 
 def _campaign_source(r, campaigns, log, week, cfg) -> str:
+    if pd.notna(r["campaign_typed"]):
+        return "Your own number from the Weekly Sales Plan page, instead of the campaign sheet"
     if pd.notna(r["missing_campaign"]):
         return f"{r['missing_campaign']} is not in the campaign sheet, so it is not counted"
     if pd.isna(r["campaign_id"]):

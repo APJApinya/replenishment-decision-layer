@@ -558,7 +558,7 @@ def test_items_and_old_sales_files_are_checked():
     assert storage.load("weekly_sales")["price"].isna().all() and not _open().exception
 
 
-@pytest.mark.parametrize("field", ["Sales factor ×", "Stock target", "Sales target"])
+@pytest.mark.parametrize("field", ["Campaign ×", "Sales factor ×", "Stock target", "Sales target"])
 def test_every_item_table_opens(field):
     at = _open()
     next(x for x in at.get("button_group") if x.label == "Type here to change").set_value(field).run()
@@ -768,3 +768,73 @@ def test_the_item_master_fills_only_what_is_empty(tmp_path):
     assert new.loc[("Example tee", "Pink"), "full_price"] == 500 and pd.isna(new.loc[("Example tee", "Pink"), "cost"])
     assert new.loc[("Example tee", "Black"), "cost"] == 145
     storage.save("items", new.reset_index())
+
+
+# --- Typing in the grid ---
+
+def test_a_typed_campaign_impact_replaces_the_sheets_for_that_week():
+    plain, first = _items({})
+    own, plan = _items({WEEK: {TEE_BLACK: {"campaign": 3}}, "2027-03-15": {JEANS: {"campaign": 2}}})
+    a, b = _line(plain, TEE_A), _line(own, TEE_A)
+    assert a["campaign"].iloc[0] == 2 and b["campaign"].iloc[0] == 3 and b["plan"].iloc[0] == a["plan"].iloc[0] * 1.5
+    assert b["campaign"].iloc[1:].equals(a["campaign"].iloc[1:])
+    # It is part of the suggested target, and the Allocation page ships for it.
+    assert (b["target"].iloc[0] == b["plan"].iloc[0]) and (b["target_stock"].iloc[0] > a["target_stock"].iloc[0])
+    line = plan[plan["key"] == TEE_A].iloc[0].to_dict()
+    steps = planning.explain(line, *storage.load_campaigns(), WEEK)
+    assert any("Your own number" in x["Where it comes from"] for x in steps)
+    t = items.matrix(own[own["color"] != "New item"], "campaign", {"2027-03-15": {JEANS: {"campaign": 2}}})
+    assert t.loc[JEANS, pd.Timestamp("2027-03-15")] == 2 and t.loc[TEE_BLACK, pd.Timestamp(WEEK)] == 3
+    # The campaign holds its discount, so a price that week does not add to it.
+    typed = {"2027-03-22": {JEANS: {"campaign": 2, "price": 500}}}
+    assert not items.price_factors(typed)
+
+
+def test_last_weeks_typed_campaign_is_taken_out_of_the_base():
+    storage.save("lines", storage.load("lines").assign(campaign_id=pd.NA))
+    lines = storage.load("lines")
+    plan = _items({"2027-02-22": {TEE_BLACK: {"campaign": 2}}}, 1, lines)[1].set_index("key")
+    assert plan.loc[TEE_A, "plan"] == 60 and plan.loc[TEE_A, "normal"] == 50
+    assert np.isfinite(_items({"2027-02-22": {TEE_BLACK: {"campaign": 0, "factor": 0}}}, 1, lines)[1]["plan"]).all()
+
+
+def _grid_parts(typed, store=None):
+    from alligator.modules import sales_plan
+    ahead, _ = _items(typed)
+    coming = ahead if store is None else ahead[ahead["store"] == store]
+    kinds = list(coming["item"].unique())
+    return sales_plan, coming, ahead, kinds, sales_plan.editable(coming, ahead, typed, kinds)
+
+
+def test_the_grid_marks_what_can_be_typed():
+    typed = {"2027-03-15": {TEE_BLACK: {"price": 312}}}
+    _, coming, ahead, kinds, edit = _grid_parts(typed)
+    each = outlook.by_item(_done(), ahead, ahead, "2027-02-22", "2027-03-15")
+    page = outlook.grid(outlook.by_week(_done(), ahead, ahead, "2027-02-22", "2027-03-15"), each, edit)
+    n = kinds.index(TEE_BLACK)
+    for f in ("price", "discount", "campaign", "factor", "stock", "target"):
+        assert f'data-k="{f}|{n}|2027-03-15"' in page and f'data-k="{f}|{n}|2027-02-22"' not in page
+    assert f'data-k="price|{n}|2027-03-15" data-v="312" ' in page and f'data-k="discount|{n}|2027-03-15" data-v="20" ' in page
+    assert f'data-k="factor|{n}|2027-03-15" data-v="1.5" ' in page
+    assert f'data-k="level|{n}|0.2" data-v="1.5" ' in page
+    mine = edit["Example tee, Black"]["yours"]
+    assert mine == {("price", pd.Timestamp("2027-03-15")), ("discount", pd.Timestamp("2027-03-15"))}
+    # A stock target is for all stores, so not while only one is shown.
+    shown = _grid_parts({}, "Store A")[4]
+    assert "stock" not in shown["Example tee, Black"]["cells"] and "stock" in shown["Example bag, Red"]["cells"]
+
+
+def test_changes_in_the_grid_are_saved():
+    page, coming, ahead, kinds, _ = _grid_parts({})
+    n, w = kinds.index(JEANS), "2027-04-05"
+    send = lambda *cells: page.grid_changed([{"id": i, "key": k, "value": v} for i, (k, v) in enumerate(cells)],
+                                            kinds, coming, ahead, WEEK)
+    send((f"discount|{n}|{w}", 20), (f"campaign|{n}|{w}", 1.4), (f"factor|{n}|{w}", 1.1), (f"stock|{n}|{w}", 300.4),
+         (f"target|{n}|{w}", 250), (f"level|{n}|0.2", 2))
+    assert storage.revised("items") == {w: {JEANS: {"price": 792.0, "campaign": 1.4, "factor": 1.1, "stock": 300}}}
+    assert sum(storage.revised("targets")[w].values()) == 250
+    assert storage.revised("product_effect") == {"Example jeans": {"0.2": 2.0}}
+    assert not _open().exception
+    send(*[(f"{f}|{n}|{w}", None) for f in ("discount", "campaign", "factor", "stock", "target")], (f"level|{n}|0.2", None))
+    assert not storage.revised("items").get(w) and not storage.revised("targets").get(w)
+    assert not storage.revised("product_effect")

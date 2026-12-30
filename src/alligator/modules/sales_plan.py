@@ -8,7 +8,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from alligator import items, outlook, planning, storage
+from alligator import edit_grid, items, outlook, planning, storage
 from alligator.modules.replenishment import campaign_status, refresh_sheet, the_plan, tiles
 from rdl.actions import NEW_COLOR
 from rdl.campaigns import estimate_uplift
@@ -108,15 +108,18 @@ def show() -> None:
         whole = ahead[ahead["item"].isin(coming["item"]) & (ahead["week"] <= end)]
         plan_by_item(coming, whole, table[table["forecast"]], typed, log, s["week"])
     left, middle, right = st.columns([4, 1.3, 1.2], vertical_alignment="center")
-    left.caption("Blue columns are forecast. Point at a row name to see what it means. "
+    left.caption("Blue columns are forecast. **Click an underlined number to change it**, then press Enter. Empty it to go "
+                 "back to the suggestion. Your own numbers are blue. Point at a row name to see what it means. "
                  "DC stock and its week cover are for every store together.")
-    each = None
+    each, edit, kinds = None, {}, []
     if middle.toggle("Show every item", True, key="every_item"):
         kinds = list(coming["item"].unique())[:MAX_ITEMS]
         each = outlook.by_item(done[done["item"].isin(kinds)], mine[mine["item"].isin(kinds)], ahead, start, end)
         if coming["item"].nunique() > MAX_ITEMS:
             st.caption(f"Only the first {MAX_ITEMS} items are listed below. Use the filters above to see others.")
-    st.html(outlook.grid(table, each))
+        edit = editable(coming, whole, typed, kinds)
+    edit_grid.show(outlook.grid(table, each, edit), st.session_state.get("target_version", 0), "weekly_grid",
+                   lambda new: grid_changed(new, kinds, coming, whole, s["week"]))
     right.download_button("Download CSV", outlook.csv(table, each), f"sales_plan_{start:%Y-%m-%d}_{end:%Y-%m-%d}.csv",
                           "text/csv", width="stretch")
     how(mine, end)
@@ -467,6 +470,8 @@ def keep_actions(actions: list[dict]) -> None:
 FIELDS = {
     "Selling price": ("price", "%.2f", "Starts at full price, less the discount of a campaign that runs that week. "
                       "The same price counts in every store."),
+    "Campaign ×": ("campaign", "%.2f", "Starts at the campaign sheet's impact for that week. Your own number counts in every "
+                   "store, instead of the sheet's. The suggested target moves with it."),
     "Sales factor ×": ("factor", "%.2f", "Starts at the effect of the discount you typed (see What a discount does to sales), or "
                        "1. Type your own when you know better: 1.2 = 20% more. It counts on top of trend, holiday "
                        "and campaign."),
@@ -508,7 +513,7 @@ def plan_by_item(coming: pd.DataFrame, whole: pd.DataFrame, total: pd.DataFrame,
     if field != "price":
         rows = rows[rows["color"] != NEW_COLOR]
     if rows.empty:
-        st.caption("A new item has no stock target or factor. Change its action above.")
+        st.caption("A new item has only a price here. Change its action above.")
         return
     cells = items.matrix(rows, field, typed)
     weeks = list(cells.columns)
@@ -631,14 +636,9 @@ def product_table(products: list[str]) -> None:
 
 
 def product_changed(name: str, products: list, levels: list) -> None:
-    typed = storage.revised("product_effect")
     key = {f"{d:.0%} off": f"{d:g}" for d in levels}
     for row, cells in st.session_state[name]["edited_rows"].items():
-        mine = typed.setdefault(products[int(row)], {})
-        for column, value in cells.items():
-            mine.pop(key[column], None) if value is None else mine.update({key[column]: float(value)})
-    storage.save_revised("product_effect", typed)
-    st.session_state["price_start_version"] = st.session_state.get("price_start_version", 0) + 1
+        keep_levels(products[int(row)], {key[column]: value for column, value in cells.items()})
     next_targets()
 
 
@@ -683,6 +683,12 @@ def items_changed(name: str, field: str, weeks: list, index: list, rows: pd.Data
         for column, value in cells.items():
             if column in at:
                 changed[(f"{at[column]:%Y-%m-%d}", index[int(row)])] = value
+    keep_cells(field, changed, rows, week)
+    next_targets()
+
+
+def keep_cells(field: str, changed: dict, rows: pd.DataFrame, week: str) -> None:
+    """Save {(week, item): value or None} for one field."""
     if field == "target":
         targets = storage.revised("targets")
         for (w, item), value in changed.items():
@@ -693,7 +699,75 @@ def items_changed(name: str, field: str, weeks: list, index: list, rows: pd.Data
         storage.save_revised("targets", targets)
     else:
         items.revise(field, changed, week)
+
+
+# --- Typing in the grid --------------------------------------------------------
+
+def editable(coming: pd.DataFrame, whole: pd.DataFrame, typed: dict, kinds: list[str]) -> dict:
+    """What outlook.grid needs to make cells of each item editable."""
+    here = whole[whole["item"].isin(kinds)]
+    old = here[here["color"] != NEW_COLOR]
+    tables = {"price": items.matrix(here, "price", typed)}
+    if len(old):
+        shown = coming[coming["item"].isin(old["item"])]
+        tables |= {f: items.matrix(old, f, typed) for f in ("campaign", "factor", "stock")}
+        tables["target"] = items.matrix(shown, "target", typed)
+    full = here.groupby("item")["full_price"].first()
+    tables["discount"] = ((1 - tables["price"].div(full, axis=0)) * 100).round(1)
+    # A stock target is for all stores together, so it can't be typed while some are hidden.
+    every = here.groupby("item")["key"].nunique() == coming.groupby("item")["key"].nunique().reindex(full.index)
+    products = list(old["style"].unique())
+    effects = items.product_effects(products) if products else None
+    own_levels, targets = storage.revised("product_effect"), storage.revised("targets")
+    edits = storage.edits(f"{here['week'].min():%Y-%m-%d}")
+    out = {}
+    for n, item in enumerate(kinds):
+        cells, yours = {}, set()
+        for field, t in tables.items():
+            if item not in t.index or (field == "stock" and not every[item]):
+                continue
+            digits = 0 if field in ("stock", "target") else 2
+            cells[field] = {w: round(x, digits) for w, x in t.loc[item].items() if pd.notna(x)}
+            for w in cells[field]:
+                name = f"{w:%Y-%m-%d}"
+                mine = typed.get(name, {}).get(item, {})
+                if ({"discount": "price"}.get(field, field) in mine
+                        or field == "target" and any(k.endswith(f" | {item}") for k in targets.get(name, {}))
+                        or field == "stock" and w == here["week"].min()
+                        and any(k.endswith(f" | {item}") and "target" in e for k, e in edits.items())):
+                    yours.add((field, w))
+        style = item.split(" | ")[0]
+        out[item.replace(" | ", ", ")] = {
+            "id": n, "cells": cells, "yours": yours,
+            "levels": effects.loc[style].to_dict() if style in products else {},
+            "own": {float(d) for d in own_levels.get(style, {})}}
+    return out
+
+
+def grid_changed(new: list[dict], kinds: list[str], coming: pd.DataFrame, whole: pd.DataFrame, week: str) -> None:
+    for e in new:
+        field, n, at = e["key"].split("|")
+        item, value = kinds[int(n)], e["value"]
+        if field == "level":
+            keep_levels(item.split(" | ")[0], {at: value})
+            continue
+        if field == "discount":
+            full = whole.loc[whole["item"] == item, "full_price"].iloc[0]
+            field, value = "price", None if value is None else round(full * (1 - min(value, 100) / 100), 2)
+        if value is not None and field in ("stock", "target"):
+            value = int(round(value))
+        keep_cells(field, {(at, item): value}, coming if field == "target" else whole, week)
     next_targets()
+
+
+def keep_levels(product: str, levels: dict) -> None:
+    """Save a product's own discount effect, {"0.2": multiplier or None}."""
+    typed = storage.revised("product_effect")
+    mine = typed.setdefault(product, {})
+    for d, value in levels.items():
+        mine.pop(d, None) if value is None else mine.update({d: float(value)})
+    storage.save_revised("product_effect", typed)
+    st.session_state["price_start_version"] = st.session_state.get("price_start_version", 0) + 1
 
 
 # --- Charts --------------------------------------------------------------------

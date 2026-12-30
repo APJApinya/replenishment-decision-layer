@@ -39,11 +39,15 @@ order follow the usual weekly sales and stock grid and are open to change.
   is shared between them by their targets so far. Targets are kept per store, product and color.
 - *Sales trend and stock*, over the same weeks.
 - *Weekly sales plan*: a grid with weeks across, first all rows added up, then each item (product and
-  color). Coming weeks are blue. Above it you type, per item and week:
+  color). Coming weeks are blue. Click an underlined number in an item's rows and type; Enter saves, Tab goes to
+  the next one, Escape cancels, and an empty cell goes back to the suggestion. Your own numbers are blue. The same
+  can be typed in the table above the grid. Per item and week:
 
   | You type | Starts at | What it changes |
   |---|---|---|
   | Selling price | Full price less the discount of a campaign that week | Sales value, discount %, GP %, and expected sales (below) |
+  | Discount % | From the selling price | The selling price |
+  | Campaign × | The campaign sheet's impact that week | Expected sales and the suggested target, in every store, instead of the sheet's number |
   | Sales factor × | The effect of the discount you typed, or 1 | Expected sales of that item in that week, and so stock and ship QTY |
   | Stock target | Demand + buffer + facing | What the DC ships up to, all stores together. For this week it becomes an edit on the Allocation page |
   | Sales target | The suggested target | Your goal only |
@@ -75,7 +79,8 @@ What a discount does to sales (`src/rdl/price_effect.py`, settings in `config/pl
 - Campaign weeks and the weeks of Songkran, New Year and Chinese New Year are left out, and so are weeks that sold out, where
   stock is known. Receipts have no stock, so an item that was marked down while its sizes ran out makes the
   discount look weaker than it is.
-- On a line with a campaign, a typed price changes money only: the campaign's impact has its discount in it.
+- An item's heading in the grid shows its product's levels, and they can be typed there too.
+- On a line with a campaign, or in a week with your own Campaign ×, a typed price changes money only: the campaign's impact has its discount in it.
 - A campaign only counts for the lines that carry its ID, and an action can be limited to product categories
   or items. The page warns when a line has a campaign of another category.
 

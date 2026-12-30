@@ -156,7 +156,8 @@ def without_campaigns(done: pd.DataFrame, lines: pd.DataFrame, campaigns: pd.Dat
     free = [pd.isna(running(choices.get(k, []), dates, w)) for k, w in zip(done["key"], done["week"])]
     free = pd.Series(free, index=done.index, dtype=bool)
     for w, g in done.groupby("week") if actions else ():
-        free[g.index] &= (effect(actions, g["key"], w)["boost"] == 1).to_numpy()
+        e = effect(actions, g["key"], w)
+        free[g.index] &= (e["boost"].eq(1) & e["campaign"].fillna(1).eq(1)).to_numpy()
     if "full_price" in done:
         free &= ~(done["sell_price"] < done["full_price"] * 0.95)
     return done[free]
@@ -266,7 +267,7 @@ ITEM_ROWS = [
     ("discount", "Discount %", "", "p"),
     ("value", "Sales value", "", "n"),
     ("gp", "GP %", "Red when you sell below cost", "p"),
-    ("campaign", "Campaign ×", "From the campaign sheet", "2"),
+    ("campaign", "Campaign ×", "From the campaign sheet, or your own number", "2"),
     ("factor", "Sales factor ×", "Discount effect or your own sales factor, and your actions, together", "2"),
     ("target_stock", "Stock target", "What the stores should start the week with, all stores shown", "n"),
     ("closing", "Stock at end", "", "n"),
@@ -288,25 +289,49 @@ def text(value, kind: str) -> str:
     return number(value, {"1": 1, "2": 2, "m": 2}.get(kind, 0))
 
 
-def grid(table: pd.DataFrame, items: dict | None = None) -> str:
-    """Weeks across, sales and stock down. Coming weeks are shaded. `items`: {name: table}, below the total."""
+# What can be typed in an item's rows: field in the grid -> name in items.json.
+EDITABLE = {"target": "target", "price": "price", "discount": "discount", "campaign": "campaign", "factor": "factor",
+            "target_stock": "stock"}
+
+
+def grid(table: pd.DataFrame, items: dict | None = None, edit: dict | None = None) -> str:
+    """Weeks across, sales and stock down. Coming weeks are shaded. `items`: {name: table}, below the total.
+
+    `edit`: {name: {"id": n, "cells": {field: {week: value}}, "yours": {(field, week)}, "levels": {discount: x},
+    "own": {discount}}}. Those cells carry what alligator.edit_grid needs to let the user type in them.
+    """
+    edit = edit or {}
+    box = lambda key, value, yours, label: (f'data-k="{key}" data-v="{"" if pd.isna(value) else f"{value:.6g}"}" '
+                                            f'tabindex="0" role="button" aria-label="{html.escape(label)}"'
+                                            + (' data-own="1"' if yours else ""))
     head = "".join(f'<th class="{"f" if f else "a"}">{w.day} {w:%b}<br><small>{"forecast" if f else "actual"}'
                    "</small></th>" for w, f in table["forecast"].items())
     body = []
-    rows = [(table, *r) for r in ROWS]
+    rows = [("", table, *r) for r in ROWS]
     for name, t in (items or {}).items():
-        rows += [(t, None, html.escape(name), "", "")] + [(t, *r) for r in ITEM_ROWS]
-    for table, field, label, tip, kind in rows:
+        rows += [(name, t, None, html.escape(name), "", "")] + [(name, t, *r) for r in ITEM_ROWS]
+    for name, table, field, label, tip, kind in rows:
+        mine = edit.get(name, {})
         if field is None:
-            body.append(f'<tr class="s"><th>{label}</th><td colspan="{len(table)}"></td></tr>')
+            levels = "".join(
+                f'<span>{d:.0%} off <b class="e" {box(f"level|{mine["id"]}|{d:g}", x, d in mine["own"], f"{name}, {d:.0%} off")}>'
+                f"× {number(x, 2)}</b></span>" for d, x in mine.get("levels", {}).items())
+            levels = levels and f'<div class="lv">Sales at a discount, every color: {levels}</div>'
+            body.append(f'<tr class="s"><th>{label}</th><td colspan="{len(table)}">{levels}</td></tr>')
             continue
         if field not in table:
             continue
         cells = []
-        for value, f in zip(table[field], table["forecast"]):
+        typed = mine.get("cells", {}).get(EDITABLE.get(field), {})
+        for w, value, f in zip(table.index, table[field], table["forecast"]):
             bad = f and ((field == "lost" and value > 0) or (field == "total_cover" and value < LOW_COVER)
                          or (field == "gp" and value < 0))
-            cells.append(f'<td class="{"f" if f else "a"}{" bad" if bad else ""}">'
+            can = w in typed
+            if can and field in ("campaign", "factor", "price"):            # what the user typed, without other actions
+                value = typed[w]
+            more = " " + box(f"{EDITABLE[field]}|{mine['id']}|{w:%Y-%m-%d}", typed[w], (EDITABLE[field], w) in mine["yours"],
+                             f"{name}, {label}, week of {w.day} {w:%b}") if can else ""
+            cells.append(f'<td class="{"f" if f else "a"}{" bad" if bad else ""}{" e" if can else ""}"{more}>'
                          f"{html.escape(text(value, kind))}</td>")
         body.append(f'<tr class="{"b" if field in BOLD else ""}">'
                     f'<th title="{html.escape(tip)}">{label}</th>{"".join(cells)}</tr>')

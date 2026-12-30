@@ -123,10 +123,15 @@ def plan_lines(lines: pd.DataFrame, campaigns: pd.DataFrame, log: pd.DataFrame,
     ids = out["campaign_id"]
     out["campaign_uplift"] = ids.map(now).fillna(1.0).astype(float)
     out["last_week_uplift"] = ids.map(before).fillna(1.0).astype(float)
+    # The planner's own number for this week or last week comes before the campaign sheet's.
+    nothing = pd.Series(np.nan, index=out.index)
+    typed = out.get("campaign_typed", nothing).astype(float)
+    out["campaign_uplift"] = typed.fillna(out["campaign_uplift"])
+    out["last_week_uplift"] = out.get("campaign_typed_before", nothing).astype(float).fillna(out["last_week_uplift"])
     out["campaign_week"] = ids.map(nth).astype(float)
     live = out["campaign_uplift"] != 1
     # As a list: a column without any campaign would otherwise be read as numbers, and refuse text.
-    sources = ["" if pd.isna(k) else source.get(k, "") for k in ids]
+    sources = ["typed" if pd.notna(t) else "" if pd.isna(k) else source.get(k, "") for k, t in zip(ids, typed)]
     out["uplift_source"] = pd.Series([x if on or x == "none" else "" for x, on in zip(sources, live)],
                                      index=out.index, dtype=object)
     # During and after a campaign, start from sales before it when they are known.

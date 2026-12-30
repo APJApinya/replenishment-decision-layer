@@ -1,7 +1,7 @@
 """What the user sets per item (product and color) and week on the Weekly Sales Plan page:
-selling price, sales factor and stock target, and the money that follows from them.
+selling price, campaign impact, sales factor and stock target, and the money that follows from them.
 
-Kept in items.json: {week: {"style | color": {"price": x, "factor": x, "stock": n}}}.
+Kept in items.json: {week: {"style | color": {"price": x, "campaign": x, "factor": x, "stock": n}}}.
 A typed discount raises expected sales by what similar discounts did before (rdl.price_effect).
 That is where the sales factor starts, and a typed factor replaces it.
 """
@@ -35,7 +35,10 @@ def decisions(typed: dict | None = None) -> list[dict]:
                if "factor" in v]
     factors += [(w, item, lift, keys) for (w, item), (lift, keys) in price_factors(typed).items()]
     factors += last_week_discounts(typed)
-    return storage.actions() + [{"kind": "factor", "name": item, "keys": keys, "start": w, "weeks": 1, "impact": x}
+    typed_campaigns = [{"kind": "campaign_typed", "name": item, "keys": keys_of(item), "start": w, "weeks": 1,
+                        "impact": v["campaign"]}
+                       for w, items in typed.items() for item, v in items.items() if "campaign" in v]
+    return storage.actions() + typed_campaigns + [{"kind": "factor", "name": item, "keys": keys, "start": w, "weeks": 1, "impact": x}
                                 for w, item, x, keys in factors if keys]
 
 
@@ -58,7 +61,7 @@ def price_factors(typed: dict) -> dict:
         return {}
     effect, out = price_effect(), {}
     for (w, item), (discount, category) in off.items():
-        keys = _without_campaign(pd.Timestamp(w), item)
+        keys = _without_campaign(pd.Timestamp(w), item, typed)
         if keys:
             out[(w, item)] = (product_lift(effect, item, discount, category), keys)
     return out
@@ -74,7 +77,7 @@ def last_week_discounts(typed: dict) -> list[tuple]:
     sold = sold.assign(item=item_of(sold), key=[line_key(r) for r in sold.to_dict("records")])
     off = [(r["item"], r["key"], 1 - r["price"] / full[r["item"]][0]) for r in sold.to_dict("records")
            if r["item"] in full and "factor" not in typed.get(name, {}).get(r["item"], {})]
-    off = [(i, k, d) for i, k, d in off if _is_discount(d) and k in _without_campaign(last, i)]
+    off = [(i, k, d) for i, k, d in off if _is_discount(d) and k in _without_campaign(last, i, typed)]
     if not off:
         return []
     effect = price_effect()
@@ -91,8 +94,10 @@ def _full_prices() -> dict:
             for r in storage.load("items").to_dict("records") if r["full_price"] > 0}
 
 
-def _without_campaign(week: pd.Timestamp, item: str) -> list[str]:
+def _without_campaign(week: pd.Timestamp, item: str, typed: dict) -> list[str]:
     """The item's lines with no campaign, campaign action or price_factor of their own that week."""
+    if typed.get(f"{week:%Y-%m-%d}", {}).get(item, {}).get("campaign", 1) != 1:
+        return []
     lines, (campaigns, _) = storage.load("lines"), storage.load_campaigns()
     dates = campaigns.set_index("campaign_id")[["start", "end"]].to_dict("index")
     offers = {k for a in storage.actions() if a["kind"] == "campaign" and _share(a["start"], action_end(a), week) > 0
@@ -173,8 +178,9 @@ def _table_discounts(campaigns: pd.DataFrame, after) -> pd.DataFrame:
     busy = receipts.busy_weeks(storage.load("holidays"), weeks)
     runs = {w: campaigns[(campaigns["start"] < w + WEEK) & (campaigns["end"] >= w)] for w in weeks}
     low = lambda x: str(x).strip().lower()
+    typed = storage.revised("items")
     skip = {(r["item"], r["week"]) for r in weekly.to_dict("records")
-            if r["week"] in busy or runs[r["week"]]["campaign_id"].isin(on.get(r["item"], ())).any()
+            if r["week"] in busy or typed.get(f"{r['week']:%Y-%m-%d}", {}).get(r["item"], {}).get("campaign", 1) != 1 or runs[r["week"]]["campaign_id"].isin(on.get(r["item"], ())).any()
             or (runs[r["week"]]["category"].map(low) == low(r["category"])).any()}
     out = discount_weeks(weekly, skip)
     return out if after is None else out[out["week"] > after]
@@ -298,6 +304,12 @@ def matrix(ahead: pd.DataFrame, field: str, typed: dict) -> pd.DataFrame:
         out.index.names = ["item", "week"]
     elif field == "price":
         out = average(ahead, g)
+    elif field == "campaign":
+        plain = ahead["base_plan"] / ahead["campaign"].where(ahead["campaign"] > 0)
+        each = [ahead["item"], ahead["week"]]
+        out = g["base_plan"].sum() / plain.groupby(each, sort=False).sum().where(lambda x: x > 0)
+        own = pd.Series({(i, w): typed.get(f"{w:%Y-%m-%d}", {}).get(i, {}).get("campaign") for i, w in g.groups}, dtype=float)
+        out = own.reindex(out.index).fillna(out).fillna(1.0)
     else:
         out = g[{"stock": "target_stock", "target": "target"}[field]].sum(min_count=1)
     return out.unstack("week").reindex(ahead["item"].unique())
