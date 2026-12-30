@@ -1,25 +1,32 @@
-"""Weekly Sales Plan: weekly targets, the sales trend and the stock over the weeks picked.
+"""Weekly Sales Plan. For the manager first: the money, the decisions of this week and the stock.
+Then the weekly plan, which can be typed in, and one tool at a time below it for the planner.
 
 In the style of Uniqlo's Hanbai Keikaku (sales plan). The layout is still our own guess.
 """
 from __future__ import annotations
 
+import hashlib
+import pickle
+
 import altair as alt
 import pandas as pd
 import streamlit as st
 
-from alligator import edit_grid, items, outlook, planning, storage
+from alligator import advice, edit_grid, items, outlook, planning, storage
 from alligator.modules.replenishment import campaign_status, refresh_sheet, the_plan, tiles
 from rdl.actions import NEW_COLOR
 from rdl.campaigns import estimate_uplift
 from rdl.config import load_yaml
 from rdl.targets import growth
 
-BACK, AHEAD, MAX_AHEAD = 8, 8, 26              # weeks shown at first, and the furthest forecast
+BACK, AHEAD, MAX_AHEAD = 4, 8, 26              # weeks shown at first, and the furthest forecast
 MAX_ITEMS = 30                                  # in the weekly grid
-STATUS = {"out": outlook.RUNNING_OUT, "low": outlook.LOW, "enough": outlook.ENOUGH}
-ICON = {outlook.RUNNING_OUT: "🔴", outlook.LOW: "🟡", outlook.ENOUGH: "🟢"}
+STATUS = {"out": outlook.RUNNING_OUT, "low": outlook.LOW, "over": outlook.TOO_MUCH, "enough": outlook.ENOUGH}
+ICON = {outlook.RUNNING_OUT: "🔴", outlook.LOW: "🟡", outlook.TOO_MUCH: "🟣", outlook.ENOUGH: "🟢"}
 BLUE, ORANGE, AQUA, GRAY, INK = "#257de0", "#f47230", "#00b894", "#9c9c9c", "#666666"
+TOP = 5                                         # decisions shown
+TREND, REACH, DISCOUNT, CELLS, HOW = PANELS = ["Sales trend", "Reach the target", "What a discount does",
+                                               "Change many cells", "How it is calculated"]
 
 
 def show() -> None:
@@ -70,59 +77,240 @@ def show() -> None:
 
     ahead = items.add_prices(run(plan, items.decisions(typed)), prices, lines, campaigns, storage.actions(), typed)
 
-    tile_box = st.container()
-    mine, by = filters(ahead)
-    state = outlook.situation(done, mine, start, end, by)
-    count = state["status"].value_counts()
-    with tile_box:
-        tiles({k: (name, count.get(name, 0)) for k, name in STATUS.items()}, "outlook_tile")
-    tile = st.session_state.get("outlook_tile")
-    if tile in STATUS:
-        state = state[state["status"] == STATUS[tile]].reset_index(drop=True)
-    if state.empty:
-        st.info("Nothing matches.")
-        return
+    def body():
+        mine = filters(ahead)
+        if mine.empty:
+            st.info("Nothing matches.")
+            return
+        whole = ahead[ahead["item"].isin(mine["item"])]             # every store of the items shown
+        limit = s["too_much_weeks"] or load_yaml("plan.yaml")["stock"]["too_much_weeks"]
+        of_mine = done[done["key"].isin(mine["key"])]
+        with st.container(key="card_money"):
+            money_section(outlook.by_week(of_mine, mine, ahead, start, end), whole[whole["week"] <= end], end, s["gp_target"])
+        todo = advice.problems(whole, end, limit)
+        with st.container(key="card_decide"):
+            decisions(todo, s["week"])
+            if len(whole) > len(mine):
+                st.caption("Decisions look at every store of these items, because they share the DC's stock.")
 
-    st.subheader("Stock situation")
-    picked = situation_table(state, by, end)
-    shown = state if picked is None else state.iloc[[picked]]
-    name = ", ".join(shown.iloc[0][by]) if len(shown) == 1 else f"all {len(shown)} rows added up"
-    keep = [k for ks in shown["keys"] for k in ks]
-    done, mine = done[done["key"].isin(keep)], ahead[ahead["key"].isin(keep)]
-    table = outlook.by_week(done, mine, ahead, start, end)
-    used = lines[outlook.keys(lines).isin(keep)]
-    table["campaigns"] = pd.Series(outlook.campaigns_by_week(used, campaigns, table.index))
-
-    coming = mine[mine["week"] <= end]
-    with st.container(key="card"):
-        st.subheader(f"Sales target by week: {name}")
-        every_store = set(ahead.merge(coming[["style", "color"]].drop_duplicates())["key"]) == set(keep)
-        target_section(coming, table, factor, every_store, end)
-        now = ahead.loc[ahead["week"] <= end, ["plan", "sales"]].sum()
-        decide(coming, name, campaigns, log, now, trial)
-    with st.container(key="card_trend"):
-        st.subheader(f"Sales trend and stock: {name}")
-        charts(table)
-    with st.container(key="card_plan"):
-        st.subheader(f"Weekly sales plan: {name}")
+        with st.container(key="card"):
+            head, box = st.columns([3, 2], vertical_alignment="bottom")
+            head.subheader("Stock situation")
+            view = box.segmented_control("Show stock by", list(outlook.VIEWS), default="Product + color",
+                                         required=True, key="outlook_view", width="stretch")
+            by = outlook.VIEWS[view]
+            state = outlook.situation(of_mine, mine, start, end, by, whole, limit)
+            count = state["status"].value_counts()
+            tiles({k: (name, count.get(name, 0)) for k, name in STATUS.items()}, "outlook_tile")
+            tile = st.session_state.get("outlook_tile")
+            if tile in STATUS:
+                state = state[state["status"] == STATUS[tile]].reset_index(drop=True)
+            if state.empty:
+                st.info("Nothing matches. Click the box again to show everything.")
+                return
+            picked = situation_table(state, by, end, limit)
+        shown = state if picked is None else state.iloc[[picked]]
+        name = ", ".join(shown.iloc[0][by]) if len(shown) == 1 else f"all {len(shown)} rows added up"
+        keep = [k for ks in shown["keys"] for k in ks]
+        past, mine = done[done["key"].isin(keep)], ahead[ahead["key"].isin(keep)]
+        table = outlook.by_week(past, mine, ahead, start, end).join(factor)
+        used = lines[outlook.keys(lines).isin(keep)]
+        table["campaigns"] = pd.Series(outlook.campaigns_by_week(used, campaigns, table.index))
+        coming = mine[mine["week"] <= end]
         whole = ahead[ahead["item"].isin(coming["item"]) & (ahead["week"] <= end)]
-        plan_by_item(coming, whole, table[table["forecast"]], typed, log, s["week"])
-    left, middle, right = st.columns([4, 1.3, 1.2], vertical_alignment="center")
-    left.caption("Blue columns are forecast. **Click an underlined number to change it**, then press Enter. Empty it to go "
-                 "back to the suggestion. Your own numbers are blue. Point at a row name to see what it means. "
-                 "DC stock and its week cover are for every store together.")
-    each, edit, kinds = None, {}, []
-    if middle.toggle("Show every item", True, key="every_item"):
-        kinds = list(coming["item"].unique())[:MAX_ITEMS]
-        each = outlook.by_item(done[done["item"].isin(kinds)], mine[mine["item"].isin(kinds)], ahead, start, end)
-        if coming["item"].nunique() > MAX_ITEMS:
-            st.caption(f"Only the first {MAX_ITEMS} items are listed below. Use the filters above to see others.")
-        edit = editable(coming, whole, typed, kinds)
-    edit_grid.show(outlook.grid(table, each, edit), st.session_state.get("target_version", 0), "weekly_grid",
-                   lambda new: grid_changed(new, kinds, coming, whole, s["week"]))
-    right.download_button("Download CSV", outlook.csv(table, each), f"sales_plan_{start:%Y-%m-%d}_{end:%Y-%m-%d}.csv",
-                          "text/csv", width="stretch")
-    how(mine, end)
+
+        with st.container(key="card_plan"):
+            text, button = st.columns([5, 1.2], vertical_alignment="bottom")
+            text.subheader(f"Weekly sales plan: {name}")
+            text.caption("Blue columns are forecast. **Click an underlined number to change it**, then press Enter. Empty it to "
+                         "go back to the suggestion. Click a ▸ heading to see and change more.")
+            kinds = list(coming["item"].unique())
+            go = st.session_state.pop("grid_go", None)
+            if len(kinds) > MAX_ITEMS:
+                text.caption(f"Only {MAX_ITEMS} of {len(kinds)} items are listed. Use the filters above to see others.")
+                # The item asked for is always one of them. The order stays, so a cell keeps its place.
+                asked = st.session_state.get("grid_item")
+                kinds = kinds[:MAX_ITEMS] if asked not in kinds[MAX_ITEMS:] else [*kinds[:MAX_ITEMS - 1], asked]
+            each = outlook.by_item(past[past["item"].isin(kinds)], mine[mine["item"].isin(kinds)], ahead, start, end)
+            edit = editable(coming, whole, typed, kinds) | {outlook.TOTAL: editable_total(table)}
+            edit_grid.show(outlook.grid(table, each, edit, notes(todo)), st.session_state.get("target_version", 0), "weekly_grid",
+                           lambda new: grid_changed(new, kinds, coming, whole, s["week"]), go)
+            button.download_button("Download CSV", outlook.csv(table, each),
+                                   f"sales_plan_{start:%Y-%m-%d}_{end:%Y-%m-%d}.csv", "text/csv", width="stretch")
+
+        with st.container(key="card_more"):
+            panel = st.segmented_control("More detail and tools", PANELS, default=TREND, required=True, key="panel")
+            if panel == TREND:
+                st.subheader(f"Sales trend and stock: {name}")
+                charts(table)
+            elif panel == REACH:
+                st.subheader(f"Reach the target: {name}")
+                every_store = set(ahead.merge(coming[["style", "color"]].drop_duplicates())["key"]) == set(keep)
+                target_section(coming, table, factor, every_store, end)
+                now = ahead.loc[ahead["week"] <= end, ["plan", "sales"]].sum()
+                decide(coming, name, campaigns, log, now, trial)
+            elif panel == DISCOUNT:
+                st.subheader("What a discount does to sales")
+                price_note(typed, s["week"])
+                learned(list(whole.loc[whole["color"] != NEW_COLOR, "style"].unique()))
+            elif panel == CELLS:
+                st.subheader(f"Change many cells: {name}")
+                plan_by_item(coming, whole, typed, s["week"])
+            else:
+                st.subheader(f"How it is calculated: {name}")
+                how(mine, end)
+
+    body()
+    # Last, so that nothing above moves when it appears.
+    before_and_after(ahead, end, s["week"], [done, lines, campaigns, log, prices, history, arrivals, holidays])
+
+
+# --- For the manager -----------------------------------------------------------
+
+def money_section(table: pd.DataFrame, whole: pd.DataFrame, end, gp_target: float | None) -> None:
+    coming = table[table["forecast"]]
+    title, box = st.columns([5, 1.2], vertical_alignment="center")
+    title.subheader(f"This plan: {advice.day(coming.index.min())} to {advice.day(end + pd.Timedelta(days=6))}")
+    new = box.number_input("GP % target", 0.0, 100.0, None if gp_target is None else gp_target * 100, step=1.0, format="%.1f",
+                           placeholder="Not set", help="Your goal for the whole period. Empty = no target")
+    new = None if new is None else round(new / 100, 4)
+    if new != gp_target:
+        storage.save_settings(gp_target=new)
+        st.rerun()
+    st.html(f'<div class="kpi">{"".join(kpi(k, *v) for k, v in advice.money(table, gp_target).items())}</div>')
+    if coming["last_year_value"].isna().any():
+        st.caption("No sales value for all of these weeks last year. Fill in `price` for them on the Data page, tab Weekly sales.")
+    target, sales = coming["target"].sum(), coming["sales"].sum()
+    st.markdown(verdict(target, coming["plan"].sum(), sales, coming["lost"].sum()))
+    price_warnings(whole)
+
+
+def kpi(name: str, now, target, before) -> str:
+    """One money box: the number, then how it compares."""
+    share = name == "GP %"
+    show = lambda x: "–" if x is None else f"{x:.1%}" if share else f"{x:,.0f}" if name == "Units" else f"฿{x:,.0f}".replace("฿-", "−฿")
+    lines = []
+    if target is None:
+        lines.append("No GP % target yet" if name in ("GP %", "Gross profit") else "No target")
+    elif now is not None:
+        ok = now >= target - (0.0005 if share else 0.5)
+        lines.append(f"{'🟢' if ok else '🔴'} Target {show(target)}: " + (
+            f"{(now - target) * 100:+.1f} points" if share else f"{now / target:.0%} reached" if target else "none"))
+    if before is None or now is None:
+        lines.append("Last year: not known")
+    else:
+        lines.append(f"Last year {show(before)}: " + (f"{(now - before) * 100:+.1f} points" if share
+                                                        else f"{now / before - 1:+.0%}" if before > 0 else ""))
+    label = {"Units": "Units you can sell", "Sales value": "Sales value (with VAT)"}.get(name, name)
+    return (f'<div><div class="n">{label}</div><div class="v">{show(now)}</div>'
+            + "".join(f'<div class="r">{x}</div>' for x in lines) + "</div>")
+
+
+def decisions(todo: list[dict], week: str) -> None:
+    st.subheader("Decisions this week")
+    if not todo:
+        st.markdown("🟢 No item runs out, has too much stock or sells below cost in these weeks, and expected demand reaches the target.")
+        return
+    icon = {"out": "🔴", "over": "🟣", "loss": "🔴", "target": "🟠"}
+    worth = {"out": "of sales lost", "over": "tied up, at cost", "loss": "lost on these sales", "target": "short of the target"}
+    for n, p in enumerate(todo[:TOP]):
+        text, buttons = st.columns([5, 1.2], vertical_alignment="center")
+        amount = f"**฿{p['value']:,.0f}** {worth[p['kind']]} ({p['units']:,.0f} units)" if pd.notna(p["value"]) else \
+            f"**{p['units']:,.0f} units**, no price known"
+        text.markdown(f"{icon[p['kind']]} **{plain(p['text'])}.** {amount}  \n{plain(p['action'])}")
+        if p["kind"] == "target":
+            buttons.button("Decide how", key=f"do_{n}", width="stretch", on_click=go_to_panel, args=[REACH])
+            continue
+        buttons.button("Show in table", key=f"show_{n}", width="stretch", on_click=go_to_item, args=[p["item"]])
+        if p.get("markdown"):
+            buttons.button(f"Try {p['markdown']['discount']:.0%} off", key=f"try_{n}", width="stretch", on_click=try_markdown,
+                           args=[p["item"], p["markdown"], week],
+                           help="Puts the price in the plan and shows before and after. You can undo it")
+    if len(todo) > TOP:
+        st.caption(f"And {len(todo) - TOP} smaller. See the stock situation below.")
+
+
+def notes(todo: list[dict]) -> dict:
+    """What an item's heading in the grid says."""
+    say = {"out": "🔴 runs out", "over": "🟣 too much stock", "loss": "🔴 sells below cost"}
+    out = {}
+    for p in todo:
+        if p["item"]:
+            text = say[p["kind"]] + (f" week of {advice.day(p['week'])}" if "week" in p else "")
+            out.setdefault(p["item"].replace(" | ", ", "), []).append(text)
+    return {k: ", ".join(v) for k, v in out.items()}
+
+
+def plain(x) -> str:
+    """Text without Markdown meaning."""
+    return "".join("\\" + c if c in "\\`*_[]<>$#~" else c for c in str(x))
+
+
+def go_id() -> int:
+    st.session_state["go_id"] = st.session_state.get("go_id", 0) + 1
+    return st.session_state["go_id"]
+
+
+def go_to_item(item: str) -> None:
+    """Open the item in the grid. A box or a ticked row could be hiding it."""
+    st.session_state["outlook_tile"] = None
+    st.session_state["situation_version"] = st.session_state.get("situation_version", 0) + 1
+    st.session_state["grid_item"] = item
+    st.session_state["grid_go"] = {"id": go_id(), "fold": f"item {item.replace(' | ', ', ')}"}
+
+
+def go_to_panel(panel: str) -> None:
+    st.session_state["panel"] = panel
+    st.session_state["grid_go"] = {"id": go_id(), "to": ".st-key-card_more"}
+
+
+def try_markdown(item: str, m: dict, week: str) -> None:
+    items.revise("price", {(f"{w:%Y-%m-%d}", item): m["price"] for w in m["weeks"]}, week)
+    next_targets()
+
+
+def before_and_after(ahead: pd.DataFrame, end, week: str, data: list) -> None:
+    """What the last change did, for all items, with a way back. It compares with the page as it was before,
+    so it only shows while the period and the data stay the same."""
+    now = {"on": (week, end, hashlib.md5(pickle.dumps([d.to_csv() for d in data])).hexdigest()),
+           "choices": storage.choices(week), "totals": advice.totals(ahead, end)}
+    old = st.session_state.get("plan_seen")
+    if old and old["on"] == now["on"] and old["choices"] != now["choices"]:
+        st.session_state["plan_change"] = None if st.session_state.pop("undone", False) else (old, now)
+    elif not old or old["on"] != now["on"]:
+        st.session_state["plan_change"] = None
+    st.session_state["plan_seen"] = now
+    change = st.session_state.get("plan_change")
+    if not change:
+        return
+    old, now = change
+    with st.container(key="card_change"):
+        text, undo, close = st.columns([6, 1, 1], vertical_alignment="center")
+        text.markdown(f"**Your last change, all items together.** {plain(advice.what_changed(old['choices'], now['choices']))}")
+        undo.button("Undo", key="undo", width="stretch", on_click=take_back, args=[week, old["choices"]])
+        close.button("Hide", key="hide_change", width="stretch", on_click=lambda: st.session_state.update(plan_change=None))
+        st.html(f'<div class="ba">{"".join(compared(k, old["totals"][k], now["totals"][k]) for k in now["totals"])}</div>')
+
+
+def compared(name: str, was: float, now: float) -> str:
+    share, sign = name == "GP %", "฿" if name in ("Sales value", "Gross profit") else ""
+    show = lambda x: "–" if pd.isna(x) else f"{x:.1%}" if share else f"{sign}{x:,.0f}"
+    step = (now - was) * 100 if share else now - was
+    moved = pd.notna(step) and abs(step) >= (0.05 if share else 0.5)
+    diff = f"{step:+,.1f} points" if share else f"{step:+,.0f}"
+    good = step > 0 if name != "Lost sales" else step < 0
+    mark = "" if name in ("Sales target", "Stock left") else ("🟢 " if good else "🔴 ")
+    if not moved and name in ("Lost sales", "Sales target"):
+        return ""
+    return f'<span>{name} <b>{show(now)}</b> <small>{f"{mark}{diff}, was {show(was)}" if moved else "no change"}</small></span>'
+
+
+def take_back(week: str, choices: dict) -> None:
+    storage.restore(week, choices)
+    st.session_state["undone"] = True
+    st.session_state["price_start_version"] = st.session_state.get("price_start_version", 0) + 1
+    st.session_state["action_version"] = st.session_state.get("action_version", 0) + 1
+    next_targets()
 
 
 def warnings(done, lines, campaigns, holidays, prices, week, end) -> None:
@@ -143,18 +331,15 @@ def warnings(done, lines, campaigns, holidays, prices, week, end) -> None:
                    "(later_campaigns on the Data page).")
 
 
-def filters(ahead: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
-    cols = st.columns([1.6, 1, 1, 1], vertical_alignment="bottom")
-    view = cols[0].segmented_control("Show stock by", list(outlook.VIEWS), default="Product + color",
-                                     required=True, key="outlook_view", width="stretch")
-    for col, (label, field) in zip(cols[1:], {"Product": "style", "Color": "color", "Store": "store"}.items()):
+def filters(ahead: pd.DataFrame) -> pd.DataFrame:
+    for col, (label, field) in zip(st.columns(3), {"Product": "style", "Color": "color", "Store": "store"}.items()):
         chosen = col.multiselect(label, sorted(ahead[field].unique()), key=f"outlook_{field}", placeholder="All")
         if chosen:
             ahead = ahead[ahead[field].isin(chosen)]
-    return ahead, outlook.VIEWS[view]
+    return ahead
 
 
-def situation_table(state: pd.DataFrame, by: list[str], end) -> int | None:
+def situation_table(state: pd.DataFrame, by: list[str], end, limit: float) -> int | None:
     """The rows, worst first. Returns the position of the one that was ticked, or None."""
     until = f"{end.day} {end:%b}"
     view = state.assign(status=state["status"].map(lambda x: f"{ICON[x]} {x}"),
@@ -165,11 +350,13 @@ def situation_table(state: pd.DataFrame, by: list[str], end) -> int | None:
     fields = {
         "status": st.column_config.TextColumn("stock situation", help="Running out: sales are lost before the period "
                                               "ends. Getting low: no lost sales, but the DC can't fill a store to "
-                                              "target stock. Enough: neither"),
+                                              "target stock. Too much: more is left at the end than sells in "
+                                              f"{limit:g} ordinary weeks. Enough: none of these"),
         **{f: names[f] for f in by},
         "runs_out": st.column_config.TextColumn("runs out week of", help="First week a store can't sell its full demand"),
         "short_in": st.column_config.TextColumn("short in", help="Which colors or stores lose sales in the period"),
         "lost": n("lost sales", "Expected demand that can't be sold because the store has no stock"),
+        "too_much": n("too many units", f"Left at the end of the period, beyond what sells in {limit:g} more ordinary weeks"),
         "trend": st.column_config.LineChartColumn("sales trend", help="Actual then forecast sales, over the "
                                                   "weeks you picked", y_min=0, color="blue"),
         "last_week": n("last week sale", "Actual sales last week"),
@@ -183,12 +370,20 @@ def situation_table(state: pd.DataFrame, by: list[str], end) -> int | None:
                    + " left ÷ the next week's expected demand", "%.1f")}
     if by == storage.LINE:
         fields.pop("short_in")
+    tick, weeks, more = st.columns([4, 1.4, 1.2], vertical_alignment="center")
+    tick.caption("Tick a row to see only that one in the weekly plan below. Without a tick, all rows are added up.")
+    new = weeks.number_input("Too much stock: lasts over … weeks", 1, 52, int(limit), key="too_much_weeks",
+                             help="Counted from the end of the period, at ordinary sales without campaigns")
+    if new != limit:
+        storage.save_settings(too_much_weeks=int(new))
+        st.rerun()
+    if not more.toggle("More columns", key="more_columns"):
+        fields = {k: v for k, v in fields.items() if k in ("status", *by, "runs_out", "short_in", "lost", "too_much", "trend",
+                                                           "forecast_sales", "cover")}
     # A new table when the rows change, so a tick never points at another row.
     event = st.dataframe(view[list(fields)], hide_index=True, width="stretch", column_config=fields,
                          height=min(38 + 35 * len(view), 400), on_select="rerun", selection_mode="single-row",
-                         key="outlook_" + str(hash(tuple(sorted(state["key"])))), row_height=35)
-    st.caption("Tick a row to see its own target, trend and weekly plan below. Without a tick, all rows shown "
-               "are added up.")
+                         key=f"outlook_{st.session_state.get('situation_version', 0)}_{hash(tuple(sorted(state['key'])))}", row_height=35)
     rows = event.selection.rows
     return rows[0] if rows and rows[0] < len(state) else None
 
@@ -206,44 +401,11 @@ def target_section(coming: pd.DataFrame, table: pd.DataFrame, factor: pd.DataFra
     if every_store:
         boxes[3].metric("Stock you can sell from", f"{outlook.stock_available(coming, end):,.0f}",
                         help="In the stores, on the way, at the DC, and arriving at the DC before the last week")
-    st.markdown(verdict(target, t["plan"].sum(), sales, lost))
-
-    changed = f"targets_{st.session_state.get('target_version', 0)}"
-    weeks = list(t.index)
-    view = pd.DataFrame({
-        "week": [f"{w.day} {w:%b}" for w in weeks], "holidays": t["holidays"], "campaigns": t["campaigns"],
-        "trend": t["trend"], "holiday": t["holiday"], "campaign": t["campaign"], "plan": t["base_plan"], "added": t["added"],
-        "target": t["target"], "typed": t["typed"].map({True: "✏️", False: ""}), "sales": t["sales"],
-        "gap": t["gap"]}).reset_index(drop=True)
-    if not t["added"].any():
-        view = view.drop(columns="added")
-    view.loc[0, ["trend", "holiday"]] = None            # the first week comes from the Allocation page
-    n = lambda label, tip, f="%.0f", **kw: st.column_config.NumberColumn(label, help=tip, format=f, **kw)
-    st.data_editor(view, key=changed, hide_index=True, width="stretch", height=38 + 35 * len(view), row_height=35,
-                   disabled=[c for c in view if c not in ("trend", "holiday", "target")],
-                   on_change=targets_changed, args=[changed, weeks, coming],
-                   column_config={
-        "week": "week of", "holidays": st.column_config.TextColumn("Thai holidays", width=205),
-        "campaigns": st.column_config.TextColumn("campaigns", width="small"),
-        "trend": n("trend ×", "Sales against this week without holidays or campaigns. You can type here. "
-                   "It counts for all products", "%.2f", min_value=0.0, max_value=20.0),
-        "holiday": n("holiday ×", "The holiday's effect on the week. You can type here. It counts for all products",
-                     "%.2f", min_value=0.0, max_value=20.0),
-        "campaign": n("campaign ×", "From the campaign sheet, for the lines shown", "%.2f"),
-        "plan": n("suggested", "Expected demand: normal sales × trend × holiday × price × campaign, "
-                  "before your own actions"),
-        "added": n("actions", "Extra demand from what you decided to do, below", "%+.0f"),
-        "target": n("sales target", "Your target. You can type here", min_value=0, step=1),
-        "typed": st.column_config.TextColumn("yours", help="Marked when the target is yours, not the suggestion", width=55),
-        "sales": n("can sell", "Sales you can make: expected demand, but never more than the stores hold"),
-        "gap": n("gap", "Can sell − sales target", "%+.0f")})
-    if st.session_state.pop("first_week_factor", False):
-        st.warning("The first week's trend and holiday can't be changed here. Its plan comes from the Allocation "
-                   "Recommendation page: change target_growth on the Data page.")
-
+    st.caption("Type the target of one week in the table above, row Sales target. Trend × and Holiday × are there too, "
+               "under Factors behind the forecast.")
     total, split, reset, clear = st.columns([1.6, 1.4, 1.4, 1.8], vertical_alignment="bottom")
     new = total.number_input("Total target for these weeks", min_value=0, value=int(round(target)), step=1,
-                             key=f"total_{changed}_{hash((*t.index, *coming['key'].unique()))}_{target:.0f}")
+                             key=f"total_{st.session_state.get('target_version', 0)}_{hash((*t.index, *coming['key'].unique()))}_{target:.0f}")
     if split.button("Split over the weeks", type="primary", width="stretch",
                     help="Shares the total over the weeks the way the suggestion does. Replaces the weeks you typed"):
         keep_targets(outlook.split_total(storage.revised("targets"), coming, int(new)))
@@ -294,25 +456,6 @@ def keep_targets(targets: dict) -> None:
     storage.save_revised("targets", targets)
     next_targets()
     st.rerun()
-
-
-def targets_changed(name: str, weeks: list, coming: pd.DataFrame) -> None:
-    typed, new = storage.revised("factors"), {}
-    clear = []
-    for row, cells in st.session_state[name]["edited_rows"].items():
-        w = weeks[int(row)]
-        for field in ("trend", "holiday"):
-            if field in cells and int(row) == 0:
-                st.session_state["first_week_factor"] = True
-            elif field in cells:
-                mine = typed.setdefault(f"{w:%Y-%m-%d}", {})
-                mine.pop(field, None) if cells[field] is None else mine.update({field: float(cells[field])})
-        if "target" in cells:                               # an emptied cell goes back to the suggestion
-            clear.append(w) if cells["target"] is None else new.update({w: int(cells["target"])})
-    storage.save_revised("factors", typed)
-    targets = outlook.forget(storage.revised("targets"), coming[coming["week"].isin(clear)])
-    storage.save_revised("targets", outlook.revise(targets, coming, new))
-    next_targets()
 
 
 # --- How to reach the target ---------------------------------------------------
@@ -472,26 +615,16 @@ FIELDS = {
                       "The same price counts in every store."),
     "Campaign ×": ("campaign", "%.2f", "Starts at the campaign sheet's impact for that week. Your own number counts in every "
                    "store, instead of the sheet's. The suggested target moves with it."),
-    "Sales factor ×": ("factor", "%.2f", "Starts at the effect of the discount you typed (see What a discount does to sales), or "
+    "Sales factor ×": ("factor", "%.2f", "Starts at the effect of the discount you typed (see What a discount does), or "
                        "1. Type your own when you know better: 1.2 = 20% more. It counts on top of trend, holiday "
                        "and campaign."),
     "Stock target": ("stock", "%.0f", "What all stores together should start the week with. The DC ships up to it. "
                      "Starts at expected demand + buffer + facing."),
-    "Sales target": ("target", "%.0f", "Your goal in units. The same numbers as in Sales target by week, per item."),
+    "Sales target": ("target", "%.0f", "Your goal in units, per item."),
 }
 
 
-def plan_by_item(coming: pd.DataFrame, whole: pd.DataFrame, total: pd.DataFrame, typed: dict, log, week: str) -> None:
-    """Type prices, factors and stock targets per item and week, and see the margin they give."""
-    value, full, cost = total["value"].sum(), total["full_value"].sum(), total["cost_value"].sum()
-    if value > 0:
-        sums = items.ratios(pd.DataFrame([{"value": value, "full_value": full, "cost_value": cost}])).iloc[0]
-        for box, (label, text, tip) in zip(st.columns(4), [
-                ("Sales value", f"{value:,.0f}", "Coming weeks: sales you can make × selling price, with VAT"),
-                ("Discount %", f"{sums['discount']:.1%}", "Below full price, over everything sold"),
-                ("Gross profit", f"{sums['gp_value']:,.0f}", "Sales value without VAT − cost of what is sold"),
-                ("Forecast GP %", f"{sums['gp']:.1%}", "Gross profit ÷ sales value without VAT")]):
-            box.metric(label, text, help=tip)
+def price_warnings(whole: pd.DataFrame) -> None:
     unknown = whole.loc[whole["full_price"].isna(), "item"].unique()
     if len(unknown):
         st.warning(f"No full price for {', '.join(unknown[:5]).replace(' | ', ' ')}"
@@ -501,10 +634,13 @@ def plan_by_item(coming: pd.DataFrame, whole: pd.DataFrame, total: pd.DataFrame,
     guess = [i for i in whole.loc[whole["full_price"].notna(), "item"].unique() if i not in set(items.item_of(known))]
     if guess:
         share = load_yaml("plan.yaml")["money"]["unknown_cost"]
-        st.warning(f"Estimated cost, {share:.1%} of full price, for {', '.join(guess[:5]).replace(' | ', ' ')}"
+        st.caption(f"Estimated cost, {share:.1%} of full price, for {', '.join(guess[:5]).replace(' | ', ' ')}"
                    + (f" and {len(guess) - 5} more" if len(guess) > 5 else "")
                    + ". GP % is only as good as this estimate. Add the cost on the Data page, tab Items and prices.")
 
+
+def plan_by_item(coming: pd.DataFrame, whole: pd.DataFrame, typed: dict, week: str) -> None:
+    """The same cells as in the weekly plan, one kind at a time, to paste many or reset them."""
     version = st.session_state.get("target_version", 0)
     choice = st.segmented_control("Type here to change", list(FIELDS), default="Selling price", required=True,
                                   key="item_field")
@@ -545,17 +681,13 @@ def plan_by_item(coming: pd.DataFrame, whole: pd.DataFrame, total: pd.DataFrame,
             items.revise(field, {(w, i): None for w in keys for i in cells.index}, week)
             next_targets()
             st.rerun()
-    if field == "price":
-        price_note(typed, week)
-    if field in ("price", "factor"):
-        learned(list(whole.loc[whole["color"] != NEW_COLOR, "style"].unique()))
 
 
 def price_note(typed: dict, week: str) -> None:
     """Say what the typed discounts do to expected sales."""
     lifts = {k: x for k, (x, _) in items.price_factors(typed).items() if k[0] >= week}
     if not lifts:
-        st.caption("A price at least 5% below full price raises expected sales. See below by how much. "
+        st.caption("A price at least 5% below full price raises expected sales. See by how much below. "
                    "On a campaign week it does not, because the campaign's impact already has its discount in it.")
         return
     show = [f"{i.replace(' | ', ' ')} {pd.Timestamp(w).day} {pd.Timestamp(w):%b} **× {x:.2f}**"
@@ -568,7 +700,8 @@ def learned(products: list[str]) -> None:
     """The effect of a discount: where it starts, and what the user's own sales changed since."""
     effect = items.price_effect()
     seen, first = effect.seen, storage.learn_from()
-    with st.expander(f"What a discount does to sales ({len(seen)} of your own discounts so far)"):
+    st.caption(f"{len(seen)} of your own discounts so far.")
+    with st.container():
         st.markdown(
             "**Overall.** It starts at the numbers below, with a straight line between them. Type over them if you know better.")
         start = effect.cfg["start"]
@@ -744,9 +877,21 @@ def editable(coming: pd.DataFrame, whole: pd.DataFrame, typed: dict, kinds: list
     return out
 
 
+def editable_total(table: pd.DataFrame) -> dict:
+    """The rows for all items together: the target, and the trend and holiday that count for every product."""
+    coming, targets, factors = table[table["forecast"]], storage.revised("targets"), storage.revised("factors")
+    cells = {"target": coming["target"].round().to_dict(),
+             **{f: coming[f].iloc[1:].dropna().round(2).to_dict() for f in ("trend", "holiday")}}
+    yours = {(f, w) for f in ("trend", "holiday") for w in cells[f] if f in factors.get(f"{w:%Y-%m-%d}", {})}
+    return {"id": "all", "cells": cells, "yours": yours | {("target", w) for w in cells["target"] if table.at[w, "typed"]}}
+
+
 def grid_changed(new: list[dict], kinds: list[str], coming: pd.DataFrame, whole: pd.DataFrame, week: str) -> None:
     for e in new:
         field, n, at = e["key"].split("|")
+        if n == "all":
+            keep_total(field, pd.Timestamp(at), e["value"], coming)
+            continue
         item, value = kinds[int(n)], e["value"]
         if field == "level":
             keep_levels(item.split(" | ")[0], {at: value})
@@ -758,6 +903,18 @@ def grid_changed(new: list[dict], kinds: list[str], coming: pd.DataFrame, whole:
             value = int(round(value))
         keep_cells(field, {(at, item): value}, coming if field == "target" else whole, week)
     next_targets()
+
+
+def keep_total(field: str, w: pd.Timestamp, value, coming: pd.DataFrame) -> None:
+    if field == "target":
+        targets = storage.revised("targets")
+        storage.save_revised("targets", outlook.forget(targets, coming[coming["week"] == w]) if value is None else
+                             outlook.revise(targets, coming, {w: int(round(value))}))
+        return
+    typed = storage.revised("factors")
+    mine = typed.setdefault(f"{w:%Y-%m-%d}", {})
+    mine.pop(field, None) if value is None else mine.update({field: float(value)})
+    storage.save_revised("factors", typed)
 
 
 def keep_levels(product: str, levels: dict) -> None:
@@ -825,7 +982,7 @@ def charts(table: pd.DataFrame) -> None:
 
 def how(mine: pd.DataFrame, end) -> None:
     one = mine["key"].nunique() == 1
-    with st.expander("How the sales you can make are calculated", expanded=one):
+    with st.container():
         st.markdown(
             "1. **Expected demand** = normal sales × week change × price × campaign × your actions. The first week is the plan on the "
             "Allocation Recommendation page. Each later week starts from the normal sales of the week before, and the "

@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from alligator import items, outlook, planning, receipts, storage
+from alligator import advice, items, outlook, planning, receipts, storage
 from rdl import price_effect, targets
 
 WEEK = storage.EXAMPLE_WEEK
@@ -115,7 +115,6 @@ def test_weeks_table_matches_the_data():
     assert t["last_year"].iloc[0] == weekly.loc[weekly["week"] == "2026-02-16", "sales"].sum()
     first = ahead[ahead["week"] == WEEK]
     assert t["dc_closing"].iloc[2] == first.drop_duplicates(["style", "color"])["dc_closing"].sum()
-    assert t["so_far"].iloc[-1] == t["sales"].sum()
     # One store: its own sales, but the DC still serves both.
     a = ahead[ahead["key"] == TEE_A]
     one = outlook.by_week(done[done["key"] == TEE_A], a, ahead, WEEK, WEEK)
@@ -128,7 +127,7 @@ def test_a_week_without_data_is_empty_not_zero():
     done = _done(weekly[weekly["week"] != "2027-02-15"])
     ahead, _ = _ahead(2)
     t = outlook.by_week(done, ahead, ahead, "2027-02-08", WEEK)
-    assert pd.isna(t["sales"].iloc[1]) and pd.isna(t["vs_last_week"].iloc[2])
+    assert pd.isna(t["sales"].iloc[1])
     nothing = _done(weekly.head(0))
     assert len(outlook.by_week(nothing, ahead, ahead, WEEK, WEEK)) == 1
     assert len(outlook.situation(nothing, ahead, WEEK, WEEK)) == 7
@@ -162,10 +161,17 @@ def _page():
     sales_plan.show()
 
 
-def _open():
+def _open(panel=None):
     pytest.importorskip("streamlit")
     from streamlit.testing.v1 import AppTest
-    return AppTest.from_function(_page, default_timeout=30).run()
+    at = AppTest.from_function(_page, default_timeout=30)
+    if panel:
+        at.session_state["panel"] = panel
+    return at.run()
+
+
+def _total(at):
+    return next(n for n in at.number_input if n.label == "Total target for these weeks")
 
 
 def test_page_opens_and_the_period_changes_the_situation():
@@ -177,7 +183,7 @@ def test_page_opens_and_the_period_changes_the_situation():
     at.selectbox[0].select_index(len(at.selectbox[0].options) - 1).run()
     assert not at.exception and at.button(key="button_out").label.endswith("**1**")
     at.button(key="button_out").click().run()
-    assert not at.exception and "Example tee, Pink" in at.subheader[1].value
+    assert not at.exception and any("Example tee, Pink" in h.value for h in at.subheader)
 
 
 def test_page_opens_with_other_items_and_no_history():
@@ -294,9 +300,9 @@ def test_the_holiday_list():
 
 
 def test_targets_on_the_page():
-    at = _open()
+    at = _open("Reach the target")
     before = at.metric[0].value
-    at.number_input[0].set_value(6000).run()
+    _total(at).set_value(6000).run()
     next(b for b in at.button if b.label == "Split over the weeks").click().run()
     assert not at.exception and at.metric[0].value == "6,000" != before
     assert any("short of the target" in m.value for m in at.markdown)
@@ -371,9 +377,9 @@ def test_a_new_item_sells_only_what_was_bought():
 
 
 def test_the_page_asks_what_to_do_about_a_high_target():
-    at = _open()
+    at = _open("Reach the target")
     assert not any("How will you sell" in m.value for m in at.markdown)
-    at.number_input[0].set_value(9000).run()
+    _total(at).set_value(9000).run()
     button = lambda label: next(b for b in at.button if b.label == label)
     button("Split over the weeks").click().run()
     assert any("How will you sell the extra" in m.value for m in at.markdown)
@@ -389,8 +395,8 @@ def test_the_page_asks_what_to_do_about_a_high_target():
 
 @pytest.mark.parametrize("kind", ["New items", "Store layout"])
 def test_the_other_choices_open(kind):
-    at = _open()
-    at.number_input[0].set_value(9000).run()
+    at = _open("Reach the target")
+    _total(at).set_value(9000).run()
     next(b for b in at.button if b.label == "Split over the weeks").click().run()
     next(x for x in at.get("button_group") if x.label == "What will you do?").set_value(kind).run()
     assert not at.exception
@@ -483,7 +489,7 @@ def test_an_item_without_a_price_is_left_out_of_the_margin():
     storage.save("items", prices.assign(cost=prices["cost"].where(prices["style"] != "Example jeans")))
     jeans = _items({})[0].query("style == 'Example jeans'")
     assert (jeans["cost_value"] == jeans["sales"] * 990 * 0.375).all()
-    assert any("Estimated cost, 37.5% of full price, for Example jeans Blue" in w.value for w in _open().warning)
+    assert any("Estimated cost, 37.5% of full price, for Example jeans Blue" in w.value for w in _open().caption)
 
 
 def test_a_sales_factor_moves_one_item_in_one_week():
@@ -560,14 +566,14 @@ def test_items_and_old_sales_files_are_checked():
 
 @pytest.mark.parametrize("field", ["Campaign ×", "Sales factor ×", "Stock target", "Sales target"])
 def test_every_item_table_opens(field):
-    at = _open()
+    at = _open("Change many cells")
     next(x for x in at.get("button_group") if x.label == "Type here to change").set_value(field).run()
     assert not at.exception
 
 
 def test_a_campaign_action_can_cover_one_category():
-    at = _open()
-    at.number_input[0].set_value(9000).run()
+    at = _open("Reach the target")
+    _total(at).set_value(9000).run()
     next(b for b in at.button if b.label == "Split over the weeks").click().run()
     next(m for m in at.multiselect if m.label == "Product categories it covers").set_value(["bottoms"]).run()
     next(b for b in at.button if b.label == "Add to the plan").click().run()
@@ -623,7 +629,7 @@ def test_a_product_can_react_more_or_less_than_the_rest():
     t = items.product_effects(["Example tee"]).iloc[0]
     assert t[0.2] == pytest.approx(2) and t[0.5] == pytest.approx(2.4) and 2 < t[0.3] < 2.4
     assert items.product_lift(items.price_effect(), TEE_BLACK, 0.03, "tops") == 1
-    at = _open()
+    at = _open("What a discount does")
     assert not at.exception
 
 
@@ -682,9 +688,9 @@ def test_a_new_week_of_sales_updates_what_the_engine_knows():
 
 def test_the_page_shows_the_effect_of_a_typed_discount():
     items.revise("price", {("2027-04-05", TEE_BLACK): 300}, WEEK)
-    at = _open()
+    at = _open("What a discount does")
     assert not at.exception and any("Your discounts raise expected sales: Example tee Black 5 Apr" in x.value for x in at.info)
-    assert any("does to sales (0 of your own" in e.label for e in at.expander)
+    assert any(c.value.startswith("0 of your own discounts") for c in at.caption)
 
 
 def test_small_sellers_count_less_and_tiny_ones_not():
@@ -728,8 +734,8 @@ def test_receipts_teach_the_engine_and_leave_customers_out(tmp_path):
     assert set(e.seen["source"]) == {"past sales"} and len(e.seen) == 2
     assert e.seen["lift"].tolist() == pytest.approx([3, 3]) and set(e.seen["category"]) == {"tops"}
     assert e.lift(0.5, "tops") == pytest.approx(3)
-    at = _open()
-    assert not at.exception and any("(2 of your own discounts so far)" in x.label for x in at.expander)
+    at = _open("What a discount does")
+    assert not at.exception and any(x.value.startswith("2 of your own discounts") for x in at.caption)
 
 
 def test_what_is_not_a_sale_is_left_out():
@@ -838,3 +844,128 @@ def test_changes_in_the_grid_are_saved():
     send(*[(f"{f}|{n}|{w}", None) for f in ("discount", "campaign", "factor", "stock", "target")], (f"level|{n}|0.2", None))
     assert not storage.revised("items").get(w) and not storage.revised("targets").get(w)
     assert not storage.revised("product_effect")
+
+
+# --- What a manager sees first ---
+
+END = pd.Timestamp("2027-04-19")
+
+
+def _problems(typed=None, ahead=None, weeks=12):
+    ahead = _items(typed or {})[0] if ahead is None else ahead
+    return {(p["kind"], p["item"]): p for p in advice.problems(ahead, END, weeks)}
+
+
+def test_the_biggest_problem_in_baht_comes_first():
+    ahead = _items({})[0]
+    found = advice.problems(ahead, END, 12)
+    assert [p["value"] for p in found] == sorted((p["value"] for p in found), reverse=True)
+    pink = _problems()[("out", "Example tee | Pink")]
+    mine = ahead[(ahead["color"] == "Pink") & (ahead["week"] <= END)]
+    assert pink["units"] == mine["lost"].sum() and pink["value"] == (mine["lost"] * mine["sell_price"]).sum()
+    assert "eorder" in pink["action"]
+    # Without a price it still shows, last.
+    found = advice.problems(ahead.assign(sell_price=np.nan, full_price=np.nan, cost=np.nan, value=np.nan, cost_value=np.nan), END, 12)
+    assert len(found) >= 2 and all(pd.isna(p["value"]) for p in found) and not any(p.get("markdown") for p in found)
+
+
+def test_too_much_stock_is_what_is_left_after_the_weeks_allowed():
+    ahead = _items({})[0]
+    over = advice.too_much(ahead, END, 12, ["style", "color"])
+    last = ahead[(ahead["week"] == END) & (ahead["style"] == "Example bag")]
+    left = last["closing"].sum() + last["dc_closing"].iloc[0]
+    need = advice.weekly_need(ahead, END, ["style", "color"])[("Example bag", "Red")]
+    assert over[("Example bag", "Red")] == round(left - 12 * need) > 0 == over[("Example tee", "Pink")]
+    assert advice.too_much(ahead, END, 52, ["style", "color"]).sum() == 0
+    # The same item in the stock situation, also when only some stores are shown.
+    state = outlook.situation(_done(), ahead, WEEK, END, ["style", "color"], ahead, 12).set_index("key")
+    assert state.loc[BAG_RED, "status"] == outlook.TOO_MUCH and state.loc[BAG_RED, "too_much"] == over[("Example bag", "Red")]
+
+
+def test_the_suggested_markdown_does_what_it_says():
+    p = _problems()[("over", BAG_RED)]
+    m = p["markdown"]
+    assert m["units"] >= p["units"] and m["price"] == round(1290 * (1 - m["discount"]))
+    typed = {f"{w:%Y-%m-%d}": {BAG_RED: {"price": m["price"]}} for w in m["weeks"]}
+    before, after = advice.totals(_items({})[0], END), advice.totals(_items(typed)[0], END)
+    assert after["Units sold"] - before["Units sold"] == pytest.approx(m["units"], abs=10)
+    assert after["Gross profit"] - before["Gross profit"] == pytest.approx(m["profit"], abs=3000)
+    assert ("over", BAG_RED) not in _problems(typed)
+
+
+def test_missing_units_come_from_other_stores_before_a_new_order():
+    lines = storage.load("lines")
+    jeans = lines["style"] == "Example jeans"
+    lines.loc[jeans, ["stock_now", "warehouse_units", "on_order"]] = [[5000.0, 0.0, 0.0], [10.0, 0.0, 0.0]]
+    storage.save("lines", lines)
+    p = _problems(ahead=_items({}, lines=lines)[0])[("out", JEANS)]
+    assert "from Store A to Store B" in p["action"] and "rder" not in p["action"]
+
+
+def test_a_price_below_cost_and_a_high_target_are_problems():
+    found = _problems({"2027-04-05": {TEE_BLACK: {"price": 100}}})
+    assert found[("loss", TEE_BLACK)]["value"] > 0
+    ahead = _items({})[0]
+    high = _problems(ahead=ahead.assign(target=ahead["plan"] * 2))
+    assert ("target", None) in high and ("target", None) not in _problems()
+
+
+def test_the_money_compares_with_target_and_last_year():
+    def money(ahead, gp=None, weekly=None):
+        return advice.money(outlook.by_week(_done(weekly), ahead, ahead, WEEK, END), gp)
+    ahead = _items({})[0]
+    m = money(ahead, 0.58)
+    assert m["GP %"][1] == 0.58 and m["Gross profit"][1] == pytest.approx(m["Sales value"][1] / 1.07 * 0.58)
+    assert m["Units"][2] > 0 and m["Sales value"][2] > 0 and money(ahead)["Gross profit"][1] is None
+    # A price cut does not lower the goal in baht, and last year needs a price in every week.
+    cut = _items({"2027-04-05": {TEE_BLACK: {"price": 200}}})[0]
+    assert money(cut)["Sales value"][1] == m["Sales value"][1]
+    assert money(ahead, weekly=storage.load("weekly_sales").assign(price=np.nan))["Sales value"][2] is None
+
+
+def test_try_a_markdown_then_undo_it():
+    at = _open()
+    assert not at.exception and not [b for b in at.button if b.key == "undo"]
+    next(b for b in at.button if b.label.startswith("Try ")).click().run()
+    assert not at.exception and any("Example bag, Red: selling price" in m.value for m in at.markdown)
+    assert storage.revised("items")
+    at.button(key="undo").click().run()
+    assert not at.exception and not storage.revised("items") and not [b for b in at.button if b.key == "undo"]
+    # Another period is not a change of the plan.
+    at.selectbox[1].select_index(3).run()
+    assert not at.exception and not [b for b in at.button if b.key == "undo"]
+
+
+def test_the_total_rows_can_be_typed_in():
+    page, coming, ahead, kinds, _ = _grid_parts({})
+    send = lambda *cells: page.grid_changed([{"id": i, "key": k, "value": v} for i, (k, v) in enumerate(cells)],
+                                            kinds, coming, ahead, WEEK)
+    send(("target|all|2027-03-15", 900), ("trend|all|2027-03-15", 1.3), ("holiday|all|2027-04-12", 1.6))
+    assert sum(storage.revised("targets")["2027-03-15"].values()) == 900
+    assert storage.revised("factors") == {"2027-03-15": {"trend": 1.3}, "2027-04-12": {"holiday": 1.6}}
+    table = outlook.by_week(_done(), outlook.add_targets(ahead, storage.revised("targets")), ahead, "2027-02-22", END).join(_factors(9))
+    total = page.editable_total(table)
+    grid = outlook.grid(table, {}, {outlook.TOTAL: total})
+    assert 'data-k="target|all|2027-03-15" data-v="900"' in grid and ("target", pd.Timestamp("2027-03-15")) in total["yours"]
+    assert 'data-k="trend|all|2027-03-01"' not in grid and 'data-k="trend|all|2027-03-08"' in grid
+    send(("target|all|2027-03-15", None), ("trend|all|2027-03-15", None), ("holiday|all|2027-04-12", None))
+    assert not storage.revised("targets") and not storage.revised("factors")
+
+
+@pytest.mark.parametrize("panel", ["Sales trend", "Reach the target", "What a discount does", "Change many cells",
+                                   "How it is calculated"])
+def test_every_panel_opens(panel):
+    assert not _open(panel).exception
+
+
+def test_show_in_table_keeps_the_item_in_a_long_list(monkeypatch):
+    from alligator.modules import sales_plan
+    seen = []
+    monkeypatch.setattr(sales_plan, "MAX_ITEMS", 2)
+    monkeypatch.setattr(sales_plan.edit_grid, "show", lambda html, version, key, on_edit, go=None: seen.append((html, go)))
+    at = _open()
+    assert "item Example bag, Red" not in seen[-1][0]
+    at.button(key="show_0").click().run()                 # the bag is the biggest problem
+    assert not at.exception and "item Example bag, Red" in seen[-1][0] and seen[-1][1]["fold"] == "item Example bag, Red"
+    at.run()
+    assert "item Example bag, Red" in seen[-1][0] and seen[-1][1] is None

@@ -68,3 +68,8 @@ price_effect:
 money:
   vat_in_price: 0.07       # selling prices include 7% VAT, costs do not
   unknown_cost: 0.375      # share of the full price, where an item has no cost: Apinya's 35-40%
+
+# For the stock warnings on the Weekly Sales Plan page. Our own choices, not measured.
+stock:
+  too_much_weeks: 12       # left at the end of the period for more ordinary weeks than this. Editable on the page
+  keep_weeks: 4            # what a store keeps when stock is moved to another store

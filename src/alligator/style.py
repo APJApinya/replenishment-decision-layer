@@ -6,7 +6,7 @@ LOGO = """<svg xmlns="http://www.w3.org/2000/svg" width="190" height="32" viewBo
  fill="#1a1a1a">Alligator project</text></svg>"""
 
 TILES = {"ship": "#dbeafe", "units": "#dcfce7", "campaign": "#ede9fe", "short": "#fee2e2",
-         "edited": "#fef3c7", "out": "#fee2e2", "low": "#fef3c7", "enough": "#dcfce7"}
+         "edited": "#fef3c7", "out": "#fee2e2", "low": "#fef3c7", "over": "#ede9fe", "enough": "#dcfce7"}
 
 CSS = """<style>
 .stApp, header[data-testid="stHeader"] {background: #f2f2f2 !important}
@@ -62,5 +62,32 @@ div[data-testid="stLayoutWrapper"]:has(> .st-key-tiles), .st-key-tiles_wrap
 .hk .lv {position: sticky; left: 13rem; display: inline-flex; gap: .9rem; font-weight: 400; color: #555}
 .hk .lv .e {padding: .1rem .2rem; font-weight: 600}
 .hk td.bad {background: #fee2e2; font-weight: 700}
-.st-key-card, .st-key-card_trend, .st-key-card_plan {background: #fff; border-radius: 16px; padding: 1.2rem 1.4rem}
+/* Headings that open and close. */
+.hk .d {display: none}
+.hk tr.d.o {display: table-row}
+.hk div.d.o {display: inline-flex}
+.hk tr.d th {padding-left: 1.6rem; color: #555}
+.hk button.g {all: unset; cursor: pointer; font-weight: 700}
+.hk button.g::before {content: "▸"; display: inline-block; width: 1.1rem; font-size: 1.15em; line-height: 1; color: #257de0}
+.hk button.g[aria-expanded="true"]::before {content: "▾"}
+.hk button.g:hover {color: #1d5fb8}
+.hk button.g:focus-visible, .hk button.ga:focus-visible {outline: 2px solid #257de0; border-radius: 3px}
+.hk button.ga {all: unset; cursor: pointer; margin-left: .8rem; font-size: .75rem; font-weight: 400; color: #1d5fb8; text-decoration: underline}
+.hk .nt {position: sticky; left: 13rem; display: inline-block; font-weight: 400; margin-right: 1.2rem}
+.hk td.t {white-space: normal; min-width: 5.5rem; font-size: .72rem; line-height: 1.2}
+/* The money boxes, and before and after. */
+.kpi {display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: .8rem; color: #1a1a1a}
+.kpi > div {border: 1px solid #d9d9d9; border-radius: 12px; padding: .7rem 1rem; background: #fff}
+.kpi .n {font-size: .85rem; color: #555}
+.kpi .v {font-size: 1.7rem; font-weight: 700; line-height: 1.3; font-variant-numeric: tabular-nums}
+.kpi .r {font-size: .82rem; line-height: 1.5}
+/* Before and after stays at the bottom of the window, so it is in view while typing in the grid. */
+div[data-testid="stLayoutWrapper"]:has(> .st-key-card_change) {position: sticky; bottom: .5rem; z-index: 95}
+.st-key-card_change {background: #eef5fd; border: 1px solid #257de0; border-radius: 12px; padding: .5rem 1rem; gap: .3rem;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, .15)}
+.ba {display: flex; flex-wrap: wrap; gap: .2rem 2rem; font-size: .85rem; color: #1a1a1a; font-variant-numeric: tabular-nums}
+.ba b {font-size: 1rem}
+.ba small {color: #555}
+.hk, .st-key-card_more {scroll-margin-top: 4.5rem}
+.st-key-card, .st-key-card_money, .st-key-card_decide, .st-key-card_more, .st-key-card_plan {background: #fff; border-radius: 16px; padding: 1.2rem 1.4rem}
 </style>"""

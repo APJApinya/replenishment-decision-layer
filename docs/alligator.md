@@ -26,22 +26,41 @@ computer can open it, so there is no login.
   number came from.
 - "Group rows by" adds the lines up like a pivot table.
 
-**Weekly Sales Plan.** Weekly targets, the sales trend and stock over the weeks you pick, past and
+**Weekly Sales Plan.** Money, decisions, weekly targets and stock over the weeks you pick, past and
 coming, in the style of Uniqlo's Hanbai Keikaku. We had no copy of that format, so the rows and their
 order follow the usual weekly sales and stock grid and are open to change.
 
+The page starts with what a manager decides on, and keeps the planner's tools closed until asked for:
+
+- *This plan*: sales value, gross profit, GP % and units for the coming weeks, against target and last year.
+  The target in baht is the target in units at the planned price; a price you type does not lower it. Type a
+  GP % target to compare with. Last year needs a `price` in every one of those weeks.
+- *Decisions this week* (`advice.py`): the five biggest problems in baht, each with a suggested action. Lost
+  sales count at the selling price, stock that is too much at its cost.
+
+  | Problem | Suggestion |
+  |---|---|
+  | Runs out | Units still at the DC, then units another store can miss (it keeps 4 weeks), then an order or an earlier delivery, with the week it must reach the DC |
+  | Too much stock: more left at the end than sells in 12 ordinary weeks | The smallest discount that would clear it without selling below cost, and what that does to gross profit. *Try* puts it in the plan |
+  | Sells below cost | Raise the price, or accept it to clear stock |
+  | Target above expected demand | Decide on a campaign, new items or the store layout |
+
+  The 12 weeks can be changed on the page. 12 and 4 are our own choices, in `config/plan.yaml`.
 - *Stock situation*: by product and color, by product, or by store. **Running out** = a store can't
   sell its full demand in at least one week. **Getting low** = no lost sales, but the DC is empty and
-  can't fill a store to target stock. **Enough** = neither. Tick a row to see only that one below.
-- *Sales target by week*: a suggested target for each week. Type over any week, or enter a total and
-  split it over the weeks. The page shows the sales you can make against it, and how much of the gap
-  comes from empty stock and how much from a target above expected demand. A target for several lines
-  is shared between them by their targets so far. Targets are kept per store, product and color.
-- *Sales trend and stock*, over the same weeks.
-- *Weekly sales plan*: a grid with weeks across, first all rows added up, then each item (product and
-  color). Coming weeks are blue. Click an underlined number in an item's rows and type; Enter saves, Tab goes to
-  the next one, Escape cancels, and an empty cell goes back to the suggestion. Your own numbers are blue. The same
-  can be typed in the table above the grid. Per item and week:
+  can't fill a store to target stock. **Too much** = see above. **Enough** = none of these. Tick a row to see only that one below.
+- *Weekly sales plan*: one table with weeks across, first all rows added up, then each item (product and
+  color). Coming weeks are blue. Headings with ▸ open: an item's other rows and discount levels, the factors behind the
+  forecast, and the stock movement. Click an underlined number and type; Enter saves, Tab goes to
+  the next one, Escape cancels, and an empty cell goes back to the suggestion. Your own numbers are blue.
+  In the rows of all items together you can type the *sales target* of a week, which is shared between the lines by their
+  targets so far, and the *trend* and *holiday*, which count for every product.
+- *Before and after*: after each change a bar at the bottom shows what it did to all items together, with Undo.
+  It compares with the page as it was just before, so it goes away when you pick other weeks or reload.
+- Below the table, one at a time: *Sales trend*, *Reach the target* (split a total over the weeks, and decide
+  how to sell more), *What a discount does*, *Change many cells* and *How it is calculated*.
+
+Per item and week:
 
   | You type | Starts at | What it changes |
   |---|---|---|
@@ -167,6 +186,7 @@ The engine (`src/rdl/`) knows nothing about the interface (`src/alligator/`).
 | `modules/replenishment.py`, `modules/sales_plan.py` | The pages above |
 | `planning.py` | Runs the engine, applies edits, builds the steps shown |
 | `outlook.py` | Past and coming weeks side by side, the stock situation, the weekly grid |
+| `advice.py` | Money against target, the biggest problems and what to do, before and after |
 | `google_sheet.py` | Reads the sheet |
 | `storage.py` | Files in `data/alligator/`, and checks on what is entered |
 

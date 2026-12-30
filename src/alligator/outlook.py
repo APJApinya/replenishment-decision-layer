@@ -14,11 +14,12 @@ from rdl.config import load_yaml
 from rdl.outlook import campaign_list, project, running
 from rdl.targets import WEEK, YEAR, split, suggest
 
+from .advice import too_much
 from .items import average, item_of, ratios
 from .planning import line_key, number
 from .storage import LINE
 
-RUNNING_OUT, LOW, ENOUGH = "Running out", "Getting low", "Enough"
+RUNNING_OUT, LOW, TOO_MUCH, ENOUGH = "Running out", "Getting low", "Too much", "Enough"
 
 
 def forecast(lines, plan, campaigns, log, history, week, weeks, growth, arrivals, cfg=None,
@@ -70,9 +71,10 @@ def by_week(done: pd.DataFrame, ahead: pd.DataFrame, dc: pd.DataFrame, start, en
                           ahead["week"].max(), freq=WEEK)
     basic = ["sales", "target", "opening", "delivered", "closing", "value", "full_value", "cost_value"]
     ahead = ahead.assign(plain=ahead["base_plan"] / ahead["campaign"].where(ahead["campaign"] > 0),
-                         boosted=ahead["base_plan"] * ahead["boost"])
+                         boosted=ahead["base_plan"] * ahead["boost"],
+                         target_value=(ahead["target"] * ahead["plan_price"]).where(ahead["value"].notna()))
     out = pd.concat([total(done, basic), total(ahead, basic + ["plan", "base_plan", "lost", "target_stock", "plain",
-                                                             "boosted"])]).reindex(weeks)
+                                                             "boosted", "target_value"])]).reindex(weeks)
     out = ratios(out)
     out["price"] = pd.concat([average(done.assign(plan=done["sales"]), done.groupby("week")),
                               average(ahead, ahead.groupby("week"))]).reindex(weeks)
@@ -80,9 +82,9 @@ def by_week(done: pd.DataFrame, ahead: pd.DataFrame, dc: pd.DataFrame, start, en
     out["factor"] = out["boosted"] / out["base_plan"].where(out["base_plan"] > 0)
     out["forecast"] = out.index >= first
     out["last_year"] = out["sales"].shift(52)
+    out["last_year_value"], out["last_year_gp"] = out["value"].shift(52), out["gp_value"].shift(52)
     out["vs_target"] = out["sales"] / out["target"].where(out["target"] > 0) - 1
     out["vs_last_year"] = out["sales"] / out["last_year"].where(out["last_year"] > 0) - 1
-    out["vs_last_week"] = out["sales"] / out["sales"].shift(1).where(lambda x: x > 0) - 1
     # What the next week should sell, so running out does not make the cover look long.
     ahead_of = out["plan"].where(out["forecast"], out["sales"]).shift(-1)
     out["cover"] = out["closing"] / ahead_of.where(ahead_of > 0)
@@ -92,19 +94,24 @@ def by_week(done: pd.DataFrame, ahead: pd.DataFrame, dc: pd.DataFrame, start, en
     everywhere = total(stores, ["closing", "plan"]).reindex(out.index)
     ahead_of = everywhere["plan"].shift(-1)
     out["total_cover"] = (everywhere["closing"] + out["dc_closing"]) / ahead_of.where(ahead_of > 0)
+    out["typed"] = ahead.groupby("week")["typed_target"].any().reindex(out.index, fill_value=False)
     out = out[(out.index >= pd.Timestamp(start)) & (out.index <= pd.Timestamp(end))].copy()
-    out["so_far"] = out["sales"].cumsum()
     return out
 
 
 VIEWS = {"Product": ["style"], "Product + color": ["style", "color"], "Store": LINE}
 
 
-def situation(done: pd.DataFrame, ahead: pd.DataFrame, start, end, by=LINE) -> pd.DataFrame:
+def situation(done: pd.DataFrame, ahead: pd.DataFrame, start, end, by=LINE, whole=None,
+              weeks=None) -> pd.DataFrame:
     """One row per product, color or store line (`by`): will the stock last until `end`,
-    and if not, when does it run out? `keys` holds the store lines behind the row."""
+    and if not, when does it run out? `keys` holds the store lines behind the row.
+    `whole`: the forecast of every store, where `ahead` has only some of them. `weeks`: more stock left at
+    the end than sells in this many ordinary weeks is too much."""
     end = pd.Timestamp(end)
     inside = ahead[ahead["week"] <= end]
+    over = too_much(ahead if whole is None or by == LINE else whole, end,
+                    weeks or load_yaml("plan.yaml")["stock"]["too_much_weeks"], by)
     done = done[done["week"] >= pd.Timestamp(start)]
     sold = {k: g.groupby("week")["sales"].sum() for k, g in done.groupby(by)}
     next_plan = ahead[ahead["week"] == end + WEEK].groupby(by)["plan"].sum()
@@ -123,7 +130,8 @@ def situation(done: pd.DataFrame, ahead: pd.DataFrame, start, end, by=LINE) -> p
         after = next_plan.get(name, 0)
         rows.append({
             "key": " | ".join(k), "keys": list(g["key"].unique()), **dict(zip(by, k)),
-            "status": RUNNING_OUT if len(short) else LOW if dc_empty.any() else ENOUGH,
+            "status": RUNNING_OUT if len(short) else LOW if dc_empty.any() else TOO_MUCH if over[name] >= 1 else ENOUGH,
+            "too_much": over[name],
             "short_in": ", ".join(sorted(short[split_by].unique())) if split_by else "",
             "trend": [*seen.astype(float), *w["sales"].astype(float)],
             "last_week": seen.get(first - WEEK, np.nan),
@@ -133,7 +141,7 @@ def situation(done: pd.DataFrame, ahead: pd.DataFrame, start, end, by=LINE) -> p
             "closing": w["closing"].iloc[-1], "dc_closing": dc_end,
             "cover": left / after if after > 0 else np.nan})
     out = pd.DataFrame(rows)
-    order = {RUNNING_OUT: 0, LOW: 1, ENOUGH: 2}
+    order = {RUNNING_OUT: 0, LOW: 1, TOO_MUCH: 2, ENOUGH: 3}
     return out.sort_values(["status", "runs_out", "lost"], key=lambda c: c.map(order) if c.name == "status"
                            else -c if c.name == "lost" else c, kind="stable").reset_index(drop=True)
 
@@ -231,55 +239,65 @@ def stock_available(ahead: pd.DataFrame, end) -> float:
 
 # --- The grid ----------------------------------------------------------------
 
-# (field, label, what it means, format). None = a section heading.
+# (field, label, what it means, format). None = a section heading. FOLD = one that is closed until clicked.
+FOLD = "fold"
 ROWS = [
     (None, "Sales", "", ""),
-    ("target", "Sales target", "Past: the plan in your weekly sales table. Coming: the weekly targets above", "n"),
-    ("plan", "Expected demand", "What the engine expects to sell if stock never runs out, with your actions", "n"),
+    ("target", "Sales target", "Past: the plan in your weekly sales table. Coming: the suggestion, or your own", "n"),
     ("sales", "Sales you can make", "Past: actual sales. Coming: expected demand, but never more than the stores hold", "n"),
     ("vs_target", "vs target", "", "%"),
-    ("vs_last_week", "vs week before", "", "%"),
     ("last_year", "Last year", "Same week, 52 weeks earlier", "n"),
     ("vs_last_year", "vs last year", "", "%"),
-    ("so_far", "Total since first week", "Adds up the sales in the period you picked", "n"),
+    ("holidays", "Thai holidays", "", "t"),
     ("campaigns", "Campaign", "Campaigns running on these lines that week", "t"),
     (None, "Price and margin", "", ""),
-    ("value", "Sales value", "Sales × selling price", "n"),
+    ("value", "Sales value", "Sales × selling price, with VAT", "n"),
     ("discount", "Discount %", "How far the selling price is below full price, over everything sold", "p"),
     ("gp_value", "Gross profit", "Sales value without VAT − cost of what is sold", "n"),
     ("gp", "GP %", "Gross profit ÷ sales value without VAT. Red when you sell below cost", "p"),
-    (None, "Store stock", "", ""),
-    ("opening", "Stock at start", "", "n"),
-    ("delivered", "Delivered to stores", "Coming: ship QTY and what is on the way, then what the engine would send each week", "n"),
-    ("closing", "Stock at end", "Stock at start + delivered − sales", "n"),
-    ("cover", "Week cover", "Stock at end ÷ the next week's expected demand", "1"),
-    ("lost", "Lost sales", "Expected demand the stores can't sell because they have no stock", "n"),
-    (None, "DC stock (shared by all stores)", "", ""),
-    ("dc_arrivals", "Arriving at DC", "From the Data page. Goes to stores from the week after", "n"),
-    ("dc_closing", "DC stock at end", "", "n"),
-    ("total_cover", "Week cover, all stores + DC", "(Stock at end in every store + DC stock at end) ÷ the next "
+    (None, "Stock", "", ""),
+    ("closing", "Store stock at end", "Stock at start + delivered − sales", "n"),
+    ("total_cover", "Weeks of stock, stores + DC", "(Stock at end in every store + DC stock at end) ÷ the next "
      "week's expected demand of every store. Red below 4 weeks", "1"),
+    ("lost", "Lost sales", "Expected demand the stores can't sell because they have no stock", "n"),
+    (FOLD, "Factors behind the forecast", "", ""),
+    ("base_plan", "Suggested target", "Normal sales × trend × holiday × price × campaign, before your own actions", "n"),
+    ("trend", "Trend ×", "Sales against this week without holidays or campaigns. Your own number counts for ALL products. "
+     "The first week comes from the Allocation page", "2"),
+    ("holiday", "Holiday ×", "What the holiday does to the week. Your own number counts for ALL products", "2"),
+    ("campaign", "Campaign ×", "From the campaign sheet or typed per item, for the lines shown", "2"),
+    ("factor", "Sales factor ×", "Discount effect or your own sales factor per item, and your actions, together", "2"),
+    (FOLD, "Stock movement", "", ""),
+    ("opening", "Store stock at start", "", "n"),
+    ("delivered", "Delivered to stores", "Coming: ship QTY and what is on the way, then what the engine would send each week", "n"),
+    ("cover", "Weeks of stock, stores only", "Store stock at end ÷ the next week's expected demand", "1"),
+    ("dc_arrivals", "Arriving at DC", "Shared by all stores. From the Data page. Goes to stores from the week after", "n"),
+    ("dc_closing", "DC stock at end", "Shared by all stores", "n"),
 ]
 ITEM_ROWS = [
-    ("target", "Sales target", "", "n"),
     ("sales", "Plan to sell", "Past: actual sales. Coming: expected demand, but never more than the stores hold", "n"),
     ("price", "Selling price", "Average over the stores", "m"),
+    ("gp", "GP %", "Red when you sell below cost", "p"),
+    ("closing", "Stock at end", "In the stores. Red in a week that loses sales", "n"),
+]
+# Shown when the item is opened.
+ITEM_MORE = [
+    ("target", "Sales target", "", "n"),
     ("discount", "Discount %", "", "p"),
     ("value", "Sales value", "", "n"),
-    ("gp", "GP %", "Red when you sell below cost", "p"),
     ("campaign", "Campaign ×", "From the campaign sheet, or your own number", "2"),
     ("factor", "Sales factor ×", "Discount effect or your own sales factor, and your actions, together", "2"),
     ("target_stock", "Stock target", "What the stores should start the week with, all stores shown", "n"),
-    ("closing", "Stock at end", "", "n"),
     ("lost", "Lost sales", "", "n"),
 ]
+TOTAL = ""                      # the name of the all-items rows in `edit`
 BOLD = ("sales", "closing")
 LOW_COVER = 4
 
 
 def text(value, kind: str) -> str:
     if kind == "t":
-        return value or ""
+        return "" if pd.isna(value) else str(value)
     if pd.isna(value):
         return "–"
     if kind == "%":
@@ -291,59 +309,71 @@ def text(value, kind: str) -> str:
 
 # What can be typed in an item's rows: field in the grid -> name in items.json.
 EDITABLE = {"target": "target", "price": "price", "discount": "discount", "campaign": "campaign", "factor": "factor",
-            "target_stock": "stock"}
+            "target_stock": "stock", "trend": "trend", "holiday": "holiday"}
 
 
-def grid(table: pd.DataFrame, items: dict | None = None, edit: dict | None = None) -> str:
+def grid(table: pd.DataFrame, items: dict | None = None, edit: dict | None = None, notes: dict | None = None) -> str:
     """Weeks across, sales and stock down. Coming weeks are shaded. `items`: {name: table}, below the total.
 
     `edit`: {name: {"id": n, "cells": {field: {week: value}}, "yours": {(field, week)}, "levels": {discount: x},
     "own": {discount}}}. Those cells carry what alligator.edit_grid needs to let the user type in them.
+    Rows with data-in stay hidden until the heading with the same data-g is clicked. `notes`: {name: text} in the heading.
     """
     edit = edit or {}
+    safe = html.escape
     box = lambda key, value, yours, label: (f'data-k="{key}" data-v="{"" if pd.isna(value) else f"{value:.6g}"}" '
-                                            f'tabindex="0" role="button" aria-label="{html.escape(label)}"'
+                                            f'tabindex="0" role="button" aria-label="{safe(label)}"'
                                             + (' data-own="1"' if yours else ""))
     head = "".join(f'<th class="{"f" if f else "a"}">{w.day} {w:%b}<br><small>{"forecast" if f else "actual"}'
                    "</small></th>" for w, f in table["forecast"].items())
-    body = []
-    rows = [("", table, *r) for r in ROWS]
-    for name, t in (items or {}).items():
-        rows += [(name, t, None, html.escape(name), "", "")] + [(name, t, *r) for r in ITEM_ROWS]
-    for name, table, field, label, tip, kind in rows:
-        mine = edit.get(name, {})
-        if field is None:
-            levels = "".join(
-                f'<span>{d:.0%} off <b class="e" {box(f"level|{mine["id"]}|{d:g}", x, d in mine["own"], f"{name}, {d:.0%} off")}>'
-                f"× {number(x, 2)}</b></span>" for d, x in mine.get("levels", {}).items())
-            levels = levels and f'<div class="lv">Sales at a discount, every color: {levels}</div>'
-            body.append(f'<tr class="s"><th>{label}</th><td colspan="{len(table)}">{levels}</td></tr>')
-            continue
-        if field not in table:
-            continue
-        cells = []
+    heading = lambda label, cell, fold="": (
+        f'<tr class="s{" i" if fold.startswith("item ") else ""}"><th>' + (f'<button type="button" class="g" data-g="{safe(fold)}" aria-expanded="false">{safe(label)}'
+                             "</button>" if fold else safe(label)) + f'</th><td colspan="{len(table)}">{cell}</td></tr>')
+
+    def line(name, t, field, label, tip, kind, fold=""):
+        if field not in t:
+            return ""
+        mine, cells = edit.get(name, {}), []
         typed = mine.get("cells", {}).get(EDITABLE.get(field), {})
-        for w, value, f in zip(table.index, table[field], table["forecast"]):
+        for w, value, f, lost in zip(t.index, t[field], t["forecast"], t["lost"]):
             bad = f and ((field == "lost" and value > 0) or (field == "total_cover" and value < LOW_COVER)
-                         or (field == "gp" and value < 0))
+                         or (field == "gp" and value < 0) or (field == "closing" and name and lost > 0))
             can = w in typed
             if can and field in ("campaign", "factor", "price"):            # what the user typed, without other actions
                 value = typed[w]
             more = " " + box(f"{EDITABLE[field]}|{mine['id']}|{w:%Y-%m-%d}", typed[w], (EDITABLE[field], w) in mine["yours"],
-                             f"{name}, {label}, week of {w.day} {w:%b}") if can else ""
-            cells.append(f'<td class="{"f" if f else "a"}{" bad" if bad else ""}{" e" if can else ""}"{more}>'
-                         f"{html.escape(text(value, kind))}</td>")
-        body.append(f'<tr class="{"b" if field in BOLD else ""}">'
-                    f'<th title="{html.escape(tip)}">{label}</th>{"".join(cells)}</tr>')
-    return (f'<div class="hk"><table><thead><tr><th>Week starting</th>{head}</tr></thead>'
-            f'<tbody>{"".join(body)}</tbody></table></div>')
+                             f"{name or 'All items shown'}, {label}, week of {w.day} {w:%b}") if can else ""
+            cells.append(f'<td class="{"f" if f else "a"}{" bad" if bad else ""}{" e" if can else ""}{" t" if kind == "t" else ""}"'
+                         f"{more}>{safe(text(value, kind))}</td>")
+        return (f'<tr class="{"b" if field in BOLD else ""}{" d" if fold else ""}"'
+                + (f' data-in="{safe(fold)}"' if fold else "")
+                + f'><th title="{safe(tip)}">{label}</th>{"".join(cells)}</tr>')
+
+    body, fold = [], ""
+    for field, label, tip, kind in ROWS:
+        if field in (None, FOLD):
+            fold = f"part {label}" if field else ""
+            body.append(heading(label, "", fold))
+        else:
+            body.append(line(TOTAL, table, field, label, tip, kind, fold))
+    for name, t in (items or {}).items():
+        mine, fold = edit.get(name, {}), f"item {name}"
+        levels = "".join(
+            f'<span>{d:.0%} off <b class="e" {box(f"level|{mine['id']}|{d:g}", x, d in mine["own"], f"{name}, {d:.0%} off")}>'
+            f"× {number(x, 2)}</b></span>" for d, x in mine.get("levels", {}).items())
+        levels = levels and f'<div class="lv d" data-in="{safe(fold)}">Sales at a discount, every color: {levels}</div>'
+        note = (notes or {}).get(name, "")
+        body.append(heading(name, (f'<div class="nt">{safe(note)}</div>' if note else "") + levels, fold))
+        body += [line(name, t, *r) for r in ITEM_ROWS] + [line(name, t, *r, fold) for r in ITEM_MORE]
+    return (f'<div class="hk"><table><thead><tr><th>Week starting <button type="button" class="ga" data-all="1">Open all'
+            f'</button></th>{head}</tr></thead><tbody>{"".join(body)}</tbody></table></div>')
 
 
 def csv(table: pd.DataFrame, items: dict | None = None) -> bytes:
     """The grid the same way round, for Excel."""
-    rows = [("All shown", label, table[f]) for f, label, *_ in ROWS if f]
+    rows = [("All shown", label, table[f]) for f, label, *_ in ROWS if f in table]
     for name, t in (items or {}).items():
-        rows += [(name, label, t[f]) for f, label, *_ in ITEM_ROWS]
+        rows += [(name, label, t[f]) for f, label, *_ in ITEM_ROWS + ITEM_MORE]
     out = pd.DataFrame([r[2].tolist() for r in rows], index=pd.MultiIndex.from_tuples(
         [r[:2] for r in rows], names=["Item", "Week starting"]),
         columns=[f"{w:%Y-%m-%d} {'forecast' if f else 'actual'}" for w, f in table["forecast"].items()])

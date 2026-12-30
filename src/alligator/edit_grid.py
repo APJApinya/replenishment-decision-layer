@@ -15,6 +15,29 @@ export default function (component) {
   root.send = setStateValue;
   if (!root.ready) start(root);
   if (root.open) root.next = data; else render(root, data);
+  const go = data.go;
+  if (go && go.id !== root.went) { root.went = go.id; if (go.fold) { root.folds.add(go.fold); fold(root); } visit(root, go); }
+}
+
+// Open or close the rows under a heading. What is open stays open when the numbers change.
+function fold(root) {
+  root.querySelectorAll("[data-in]").forEach((r) => r.classList.toggle("o", root.folds.has(r.dataset.in)));
+  const all = [...root.querySelectorAll("[data-g]")];
+  all.forEach((b) => b.setAttribute("aria-expanded", root.folds.has(b.dataset.g)));
+  const button = root.querySelector("[data-all]");
+  if (button) button.textContent = all.every((b) => root.folds.has(b.dataset.g)) ? "Close all" : "Open all";
+}
+
+// Bring an item, or another part of the page, into view. Twice, because the page may still be filling.
+function visit(root, go) {
+  const step = () => {
+    const at = go.fold ? root.querySelector(".hk") : document.querySelector(go.to);
+    if (!at) return;
+    at.scrollIntoView({ block: "start" });
+    const row = go.fold && [...root.querySelectorAll("[data-g]")].find((b) => b.dataset.g === go.fold);
+    if (row) at.scrollTop += row.getBoundingClientRect().top - at.querySelector("thead").getBoundingClientRect().bottom - 4;
+  };
+  setTimeout(step, 150); setTimeout(step, 700);
 }
 
 function render(root, data) {
@@ -24,6 +47,7 @@ function render(root, data) {
   root.innerHTML = data.html;                 // names in it are escaped in Python
   root.shown = data.html; root.version = data.version;
   const box = root.querySelector(".hk");
+  fold(root);
   if (box) { box.scrollLeft = at[0]; box.scrollTop = at[1]; }
   const cell = root.last && find(root, root.last);
   if (cell && root.keyboard) cell.focus({ preventScroll: true });
@@ -50,11 +74,17 @@ function hold(root) {
 }
 
 function start(root) {
-  root.ready = true; root.edits = []; root.open = null; root.top = null;
+  root.ready = true; root.edits = []; root.open = null; root.top = null; root.folds = new Set();
   const release = () => { root.top = null; };
   root.addEventListener("wheel", release, { passive: true });
   root.addEventListener("touchmove", release, { passive: true });
   root.addEventListener("click", (e) => {
+    const head = e.target.closest("[data-g]"), all = e.target.closest("[data-all]");
+    if (head) { const g = head.dataset.g; root.folds.has(g) ? root.folds.delete(g) : root.folds.add(g); fold(root); return; }
+    if (all) {
+      const names = [...root.querySelectorAll("[data-g]")].map((b) => b.dataset.g);
+      root.folds = names.every((g) => root.folds.has(g)) ? new Set() : new Set(names); fold(root); return;
+    }
     const cell = e.target.closest("[data-k]");
     if (cell && !root.open) { root.keyboard = false; edit(root, cell); }
   });
@@ -98,7 +128,7 @@ function edit(root, cell) {
     if (e.key === "Enter") { root.keyboard = true; close(true); }
     if (e.key === "Escape") { close(false); }
     if (e.key === "Tab") {
-      const all = [...root.querySelectorAll("[data-k]")];
+      const all = [...root.querySelectorAll("[data-k]")].filter((c) => c.offsetParent !== null);
       const next = all[all.indexOf(cell) + (e.shiftKey ? -1 : 1)];
       if (next) { e.preventDefault(); const key = next.dataset.k; close(true); const again = find(root, key); if (again) edit(root, again); }
     }
@@ -109,8 +139,9 @@ function edit(root, cell) {
 _grid = st.components.v2.component("alligator.weekly_grid", html='<div class="hk-root"></div>', js=JS, isolate_styles=False)
 
 
-def show(html: str, version: int, key: str, on_edit) -> None:
-    """Draw the grid. `on_edit` gets the list of new changes, before the page runs again."""
+def show(html: str, version: int, key: str, on_edit, go: dict | None = None) -> None:
+    """Draw the grid. `on_edit` gets the list of new changes, before the page runs again.
+    `go`: {"id": anything new, "fold": heading to open and show} or {"id", "to": CSS selector to scroll to}."""
     def changed():
         state = st.session_state.get(key)
         edits = (state.get("edits") if state else None) or []
@@ -119,4 +150,4 @@ def show(html: str, version: int, key: str, on_edit) -> None:
         if new:
             st.session_state[f"{key}_seen"] = max(e["id"] for e in new)
             on_edit(new)
-    _grid(key=key, data={"html": html, "version": version}, default={"edits": []}, on_edits_change=changed)
+    _grid(key=key, data={"html": html, "version": version, "go": go}, default={"edits": []}, on_edits_change=changed)

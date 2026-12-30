@@ -52,6 +52,7 @@ def _read_json(name: str) -> dict:
 
 def settings() -> dict:
     return {"week": EXAMPLE_WEEK, "sheet_link": "", "campaigns_from": "example", "read_at": "", "learn_from": "", "price_start": {},
+            "gp_target": None, "too_much_weeks": None,
             **_read_json("settings.json")}
 
 
@@ -91,6 +92,23 @@ def revised(name: str) -> dict:
 def save_revised(name: str, changes: dict) -> None:
     _write(folder() / f"{name}.json",
            json.dumps({w: v for w, v in changes.items() if v}, indent=2, ensure_ascii=False))
+
+
+REVISED = ("items", "targets", "factors", "product_effect")
+
+
+def choices(week: str) -> dict:
+    """Everything the user typed that moves the plan, to compare with and to go back to."""
+    return {**{n: revised(n) for n in REVISED}, "actions": actions(), "edits": edits(week),
+            "price_start": settings()["price_start"]}
+
+
+def restore(week: str, old: dict) -> None:
+    for n in REVISED:
+        save_revised(n, old[n])
+    save_actions(old["actions"])
+    save_edits(week, old["edits"])
+    save_settings(price_start=old["price_start"])
 
 
 def actions() -> list[dict]:

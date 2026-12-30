@@ -241,7 +241,8 @@ def revise(field: str, new: dict, week: str) -> None:
 def add_prices(ahead: pd.DataFrame, items: pd.DataFrame, lines: pd.DataFrame, campaigns: pd.DataFrame,
                actions: list[dict], typed: dict) -> pd.DataFrame:
     """Selling price per line and week: the full price less the discount of the campaign that
-    runs then (for its days in the week), or what the user typed for the item."""
+    runs then (for its days in the week), or what the user typed for the item.
+    `plan_price` is without what was typed, so that a price cut does not lower the target in baht."""
     out = with_items(ahead, items, actions)
     first = out["week"].min()
     info = campaigns.set_index("campaign_id")[["start", "end", "discount"]].to_dict("index")
@@ -258,7 +259,8 @@ def add_prices(ahead: pd.DataFrame, items: pd.DataFrame, lines: pd.DataFrame, ca
         off.append(max(found, default=0.0))
     own = [typed.get(f"{w:%Y-%m-%d}", {}).get(i, {}).get("price") for w, i in zip(out["week"], out["item"])]
     own = pd.Series(own, index=out.index, dtype=float)
-    return add_money(out.assign(sell_price=own.fillna(out["full_price"] * (1 - np.array(off)))))
+    before = out["full_price"] * (1 - np.array(off))
+    return add_money(out.assign(plan_price=before, sell_price=own.fillna(before)))
 
 
 def _share(start, end, week) -> float:
