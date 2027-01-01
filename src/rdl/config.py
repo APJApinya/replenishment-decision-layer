@@ -1,7 +1,9 @@
 """Store and item constraint configuration."""
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -30,7 +32,14 @@ class StoreConfig:
 
 
 def load_yaml(name: str, config_dir: Path | None = None) -> dict:
-    with open((config_dir or CONFIG_DIR) / name) as f:
+    path = (config_dir or CONFIG_DIR) / name
+    return copy.deepcopy(_read_yaml(path, path.stat().st_mtime_ns))
+
+
+@lru_cache
+def _read_yaml(path: Path, changed: int) -> dict:
+    """Read once per version of the file: the interface asks for the same settings hundreds of times."""
+    with open(path) as f:
         return yaml.safe_load(f)
 
 

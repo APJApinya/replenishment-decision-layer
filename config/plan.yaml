@@ -35,3 +35,41 @@ campaigns:
   min_similarity: 0.5
   # How much each trait counts when looking for similar past campaigns.
   weights: {type: 0.4, category: 0.2, discount: 0.25, month: 0.1, days: 0.05}
+
+# Weekly targets (rdl/targets.py).
+targets:
+  # Holidays people shop ahead for: the week before gets its own effect.
+  shop_ahead: [Songkran, "New Year's Day", Chinese New Year]
+  ignore_effect: 0.05      # a holiday week within 5% of ordinary weeks counts as no effect
+  # Share of last year's week-to-week movement to follow. Half did best on M5, 8 weeks ahead
+  # (error 21.6%, all of it 21.7%, none 22.2%).
+  follow_last_year: 0.5
+  # Only without last year: the trend of all products together over 8 weeks, fading by 0.8 a week.
+  # Extending each item's own trend was worse on M5 than no trend (24.4% against 22.2%).
+  trend_weeks: 8
+  trend_fade: 0.8
+  max_weekly_trend: 0.05
+
+# What a price cut does to sales (rdl/price_effect.py).
+price_effect:
+  # Where it starts, by discount. Apinya's experience (Dec 2026): 20% off sells x1.5, 50% off x3, deeper more
+  # than that. The levels between and after follow a straight line through those two. Editable on the page.
+  start: {0.1: 1.25, 0.2: 1.5, 0.3: 2.0, 0.4: 2.5, 0.5: 3.0, 0.6: 3.5, 0.7: 4.0, 0.8: 4.5}
+  start_counts_as: 6       # the start weighs as much as this many discount weeks of your own
+  smallest_discount: 0.05  # smaller price changes count as no discount
+  similar_discount: 0.10   # a past discount is similar within this many points: 10% to 30% for 20%
+  other_category: 0.25     # weight of a discount in another category. The same category is 1
+  weeks_around: 6          # normal sales: the average of the full-price weeks this close
+  smallest_normal: 3       # items that normally sell fewer a week teach nothing
+  full_vote: 20            # an item selling this many a week counts fully, smaller ones less
+  bands: [0.05, 0.15, 0.25, 0.35, 0.50, 1.0]     # for the overview
+
+# For GP % on the Weekly Sales Plan page.
+money:
+  vat_in_price: 0.07       # selling prices include 7% VAT, costs do not
+  unknown_cost: 0.375      # share of the full price, where an item has no cost: Apinya's 35-40%
+
+# For the stock warnings on the Weekly Sales Plan page. Our own choices, not measured.
+stock:
+  too_much_weeks: 12       # left at the end of the period for more ordinary weeks than this. Editable on the page
+  keep_weeks: 4            # what a store keeps when stock is moved to another store

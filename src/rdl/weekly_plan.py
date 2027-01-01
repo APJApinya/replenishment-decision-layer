@@ -63,6 +63,10 @@ class PlanHistory:
     def _bands(plan):
         return np.round(np.log2(np.maximum(plan, 0.25))).astype(int)
 
+    def similar_weeks(self, plan) -> np.ndarray:
+        """How many past weeks had a plan of about the same size."""
+        return np.array([(self._band == b).sum() for b in self._bands(np.asarray(plan, dtype=float))])
+
     def outcomes(self, plan, points: int = 99) -> np.ndarray:
         """Lines x points: evenly likely sales outcomes for each plan."""
         plan = np.asarray(plan, dtype=float)
@@ -119,15 +123,24 @@ def plan_lines(lines: pd.DataFrame, campaigns: pd.DataFrame, log: pd.DataFrame,
     ids = out["campaign_id"]
     out["campaign_uplift"] = ids.map(now).fillna(1.0).astype(float)
     out["last_week_uplift"] = ids.map(before).fillna(1.0).astype(float)
+    # The planner's own number for this week or last week comes before the campaign sheet's.
+    nothing = pd.Series(np.nan, index=out.index)
+    typed = out.get("campaign_typed", nothing).astype(float)
+    out["campaign_uplift"] = typed.fillna(out["campaign_uplift"])
+    out["last_week_uplift"] = out.get("campaign_typed_before", nothing).astype(float).fillna(out["last_week_uplift"])
     out["campaign_week"] = ids.map(nth).astype(float)
     live = out["campaign_uplift"] != 1
-    out["uplift_source"] = ids.map(source).where(live | (ids.map(source) == "none")).fillna("")
+    # As a list: a column without any campaign would otherwise be read as numbers, and refuse text.
+    sources = ["typed" if pd.notna(t) else "" if pd.isna(k) else source.get(k, "") for k, t in zip(ids, typed)]
+    out["uplift_source"] = pd.Series([x if on or x == "none" else "" for x, on in zip(sources, live)],
+                                     index=out.index, dtype=object)
     # During and after a campaign, start from sales before it when they are known.
     # Otherwise take the lift back out of last week's sales.
     known = out["sales_before_campaign"].notna()
     out["base_sales"] = out["sales_before_campaign"].fillna(out["last_week_sales"])
     lift = out["last_week_uplift"].where(~known, 1.0)
     in_stock = out["sizes_in_stock"].where(~known, 1.0)
+    out["normal"] = normal_sales(out["base_sales"], in_stock, lift, cfg["max_inventory_factor"])
     out["plan"] = np.round(weekly_plan(
         out["base_sales"], 1 + out["target_growth"], out["price_factor"],
         out["campaign_uplift"], in_stock, lift,

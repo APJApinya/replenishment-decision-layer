@@ -6,10 +6,12 @@ requires-python = ">=3.10"
 dependencies = ["pandas>=2.0", "numpy>=1.24", "pyyaml>=6.0", "scipy>=1.10"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+app = ["streamlit>=1.51", "google-auth>=2.20", "requests>=2.28", "python-calamine>=0.3"]
+dev = ["pytest>=7", "openpyxl>=3.1"]
 
 [project.scripts]
 rdl = "rdl.cli:main"
+alligator = "alligator.run:main"
 
 [build-system]
 requires = ["setuptools>=68"]

@@ -1,0 +1,9 @@
+# Which category a shop system's class belongs to, by a word in its name. The first match counts.
+# Use the category names of the campaign sheet and the Data page.
+footwear: [flip flop, slide, footwear, sneaker, sandal, shoe]
+swimwear: [swim, boardshort]
+accessories: [bag, tote, shopper, backpack, strap, pouch, wallet, luggage, hat, cap, bucket, belt, sock, sun,
+              reading, screen, key, accessor, carabiner, bandana, 90 hats]
+bottoms: [short, pant, jean, denim, trouser, skirt]
+tops: [t.shirt, tee, shirt, top, polo, jacket, sweat, hoodie, knit, vest, jersey, long sleeve, sleeveless, dress]
+home and beauty: [perfum, scent, cream, wash, lotion, home, room, storage, station, towel, incense, bedding, pen]
