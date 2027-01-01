@@ -175,6 +175,42 @@ def _event(name, whole, weekday: float, sunday: float, p: Pattern, typed: dict) 
 # difference when another day or month is typed: after uploading a whole year nothing else could.
 STAYS = ("day", "file")
 
+def change_year(t: pd.DataFrame, total: float, weight: pd.Series) -> pd.DataFrame:
+    """Another total for the year: what was typed stays, the other days keep their shape."""
+    free = t["typed"].isin(["", "file"])
+    return t.assign(target=spread(total, _by(t["target"], weight), t[~free]["target"]))
+
+
+def change_stores(now: pd.Series, new: dict, locked: list, share: pd.Series, keep: bool) -> tuple[pd.Series, list]:
+    """Typed year totals per store: {store: baht, or None for back to the suggestion}. `keep`: the stores that were not typed
+    share the difference. Returns the totals, and the stores whose total is now typed."""
+    out = now.astype("int64").copy()
+    locked = [s for s in locked if s not in new] + [s for s, x in new.items() if x is not None]
+    for s, x in new.items():
+        if x is not None:
+            out[s] = int(round(x))
+    back = [s for s, x in new.items() if x is None]
+    rest = [s for s in now.index if s not in locked and s not in back]
+    usual = now.astype(float)
+    if back:
+        scale = now[rest].sum() / share[rest].sum() if rest and share[rest].sum() > 0 and now[rest].sum() > 0 else 0
+        usual[back] = share[back] * scale if scale else share[back]
+        if scale:
+            out[back] = usual[back].round().astype("int64")
+    if keep:
+        out = spread(now.sum(), usual if usual.drop(locked, errors="ignore").sum() > 0 else share, out[[s for s in now.index if s in locked]])
+    return out, [s for s in now.index if s in locked]
+
+
+def borrow(own: Pattern, whole: Pattern) -> Pattern:
+    """A store's own pattern, with what it has not shown yet from all stores together."""
+    if own.source != whole.source or own.source == "none":
+        return whole
+    # Part of a year has no season: its months would be compared with each other only.
+    month = own.month if len(own.month) == 12 or len(own.month) >= len(whole.month) else whole.month
+    return Pattern(own.weekday, month, whole.event | own.event, whole.level | own.level, own.source, own.first, own.last)
+
+
 def spread(total: float, weight: pd.Series, fixed: pd.Series) -> pd.Series:
     """`total` over the days of `weight`. Days in `fixed` keep their number, the others share the rest by weight."""
     free = weight.index.difference(fixed.index)
@@ -182,7 +218,7 @@ def spread(total: float, weight: pd.Series, fixed: pd.Series) -> pd.Series:
     if rest < 0:
         raise ValueError(f"the numbers you typed already add up to ฿{fixed.sum():,.0f}, more than ฿{total:,.0f}")
     if not len(free) and rest:
-        raise ValueError(f"every day has a number you typed, so ฿{rest:,.0f} has nowhere to go")
+        raise ValueError(f"every number here is one you typed, so ฿{rest:,.0f} has nowhere to go")
     out = pd.Series(0, index=weight.index, dtype="int64")
     out[fixed.index] = fixed.astype("int64")
     if len(free):

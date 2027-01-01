@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from alligator import items, outlook, overview as ov, planning, rules, storage
+from alligator import day_targets, items, outlook, overview as ov, planning, rules, storage
 from alligator.modules.replenishment import campaign_status, refresh_sheet, the_plan
 from alligator.modules.sales_plan import go_to_item, plain
 from alligator.overview import DAY, baht, day, long_day
@@ -99,7 +99,7 @@ def worked_out(done, prices, arrivals, holidays, week, weeks: int) -> tuple:
     factor = outlook.factors(done, lines, campaigns, holidays, week, weeks, storage.revised("factors"), actions)
     ahead = outlook.expected(lines, plan, campaigns, log, storage.load("plan_history"), week, weeks, factor, arrivals, actions, typed)
     ahead = items.add_prices(ahead, prices, lines, campaigns, storage.actions(), typed)
-    daily = storage.daily_targets()
+    daily = day_targets.complete()
     ahead = outlook.fit_targets(ahead, daily)
     stock = ov.stock_now(lines, prices, ahead)
     out = campaigns, ahead, ov.by_day(done, ahead, daily), stock, ov.judge(done, ahead, stock, lines, week, holidays)

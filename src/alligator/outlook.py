@@ -192,22 +192,23 @@ def add_targets(ahead: pd.DataFrame, typed: dict) -> pd.DataFrame:
 
 
 def fit_targets(ahead: pd.DataFrame, daily: pd.DataFrame) -> pd.DataFrame:
-    """Scale the suggested targets so that a week brings in the baht of the daily targets on the Data page. Every item
-    keeps its share of the week. Only in weeks with a target on all 7 days; what was typed here stays as typed.
-    `ahead` needs prices. The column fitted says which weeks follow the daily targets."""
-    week = week_targets(daily, ahead["week"].unique())
+    """Scale the suggested targets so that a store's week brings in the baht of its daily targets on the Data page. Every
+    item keeps its share of the store's week. Only in weeks with a target on all 7 days; what was typed here stays as typed.
+    `daily`: a column per store (day_targets.complete). `ahead` needs prices. The column fitted says which rows follow."""
+    week = week_targets(daily, ahead["week"].unique()).stack()
     value = (ahead["base_plan"] * target_price(ahead, "plan_price")).where(ahead["value"].notna())
-    now = value.groupby(ahead["week"]).sum()
-    scale = ahead["week"].map(week / now.where(now > 0)).where(value.notna())
+    now = value.groupby([ahead["week"], ahead["store"]]).transform("sum")
+    goal = pd.Series([week.get(k, np.nan) for k in zip(ahead["week"], ahead["store"])], index=ahead.index, dtype=float)
+    scale = (goal / now.where(now > 0)).where(value.notna())
     return ahead.assign(target=ahead["target"].where(ahead["typed_target"] | scale.isna(), ahead["base_plan"] * scale),
                         fitted=scale.notna())
 
 
-def week_targets(daily: pd.DataFrame, weeks) -> pd.Series:
-    """Baht per week, for the weeks in which every day has a target."""
-    weeks = pd.DatetimeIndex(weeks)
-    whole = {w: daily["target"].reindex(pd.date_range(w, periods=7)) for w in weeks}
-    return pd.Series({w: float(x.sum()) for w, x in whole.items() if x.notna().all()}, dtype=float)
+def week_targets(daily: pd.DataFrame, weeks) -> pd.DataFrame:
+    """Baht per week and store, for the weeks in which every day has a target."""
+    whole = {w: daily.reindex(pd.date_range(w, periods=7)) for w in pd.DatetimeIndex(weeks)}
+    whole = {w: x.sum() for w, x in whole.items() if len(x.columns) and x.notna().all(axis=None)}
+    return pd.DataFrame(whole, index=daily.columns, dtype=float).T
 
 
 def expected(lines, plan, campaigns, log, history, week, weeks, factor, arrivals, actions, typed) -> pd.DataFrame:

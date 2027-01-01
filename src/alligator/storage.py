@@ -322,29 +322,52 @@ def back_to_example(name: str) -> None:
 
 # --- Sales target by day ------------------------------------------------------
 
-TARGET_COLUMNS = {"date": ["date", "day", "วันที่"], "target": ["target", "sales target", "เป้า", "เป้าหมาย", "เป้าขาย", "ยอดขายเป้าหมาย"]}
+TARGET_COLUMNS = {"date": ["date", "day", "วันที่"], "target": ["target", "sales target", "เป้า", "เป้าหมาย", "เป้าขาย", "ยอดขายเป้าหมาย"],
+                  "store": ["store", "shop", "branch", "สาขา", "ร้าน"]}
 
 
-def daily_targets() -> pd.DataFrame:
-    """The sales target per day in baht, all stores together: index = day, columns target and typed (rdl.day_targets).
+def daily_targets() -> dict[str, pd.DataFrame]:
+    """The sales target per day in baht: {store: index = day, columns target and typed (rdl.day_targets)}.
     Empty until the user makes or uploads one."""
     path = folder() / "daily_targets.csv"
     if not path.exists():
-        return pd.DataFrame({"target": pd.Series(dtype="int64"), "typed": pd.Series(dtype=object)}, index=pd.DatetimeIndex([]))
-    df = pd.read_csv(path, parse_dates=["date"], dtype={"typed": object}).set_index("date")
-    return df.assign(typed=df["typed"].fillna(""))
+        return {}
+    df = pd.read_csv(path, parse_dates=["date"], dtype={"typed": object, "store": object}, keep_default_na=False).set_index("date")
+    if "store" not in df:                               # made before targets had stores
+        from .day_targets import over_stores
+        new = over_stores(df)
+        _keep_daily(new)
+        return new
+    return {k: g[["target", "typed"]] for k, g in df.groupby("store", sort=False)}
 
 
-def save_daily_targets(new: pd.DataFrame, year: int | None = None) -> None:
-    """Keep these days. With `year`, they replace everything that was there for that year."""
-    old = daily_targets()
-    old = old[~old.index.isin(new.index) & ((old.index.year != year) if year else True)]
-    both = pd.concat([x for x in (old, new) if len(x)]).sort_index() if len(old) or len(new) else new
-    _write(folder() / "daily_targets.csv", both.to_csv(index_label="date", date_format="%Y-%m-%d"))
+def _keep_daily(targets: dict[str, pd.DataFrame]) -> None:
+    targets = {k: t for k, t in targets.items() if len(t)}
+    if not targets:
+        (folder() / "daily_targets.csv").unlink(missing_ok=True)
+        return
+    rows = pd.concat([t.sort_index().assign(store=k) for k, t in targets.items()])
+    _write(folder() / "daily_targets.csv", rows[["store", "target", "typed"]].to_csv(index_label="date", date_format="%Y-%m-%d"))
 
 
-def read_daily_targets(file, name: str) -> pd.DataFrame:
-    """An uploaded Excel or CSV file with a target per day. Says which row is wrong instead of guessing."""
+def save_daily_targets(new: dict[str, pd.DataFrame], year: int | None = None) -> None:
+    """Keep these days of these stores. With `year`, they replace everything the stores had for that year."""
+    out = daily_targets()
+    for store, t in new.items():
+        old = out.get(store)
+        if old is not None:
+            old = old[~old.index.isin(t.index) & ((old.index.year != year) if year else True)]
+        out[store] = t if old is None or old.empty else pd.concat([old, t]) if len(t) else old
+    _keep_daily(out)
+
+
+def drop_daily_targets(stores: list[str]) -> None:
+    _keep_daily({k: t for k, t in daily_targets().items() if k not in stores})
+
+
+def read_daily_targets(file, name: str, stores: list[str]) -> tuple[dict[str | None, pd.DataFrame], list[str]]:
+    """An uploaded Excel or CSV file with targets per day: one row per day and store, or a column for each store, or no
+    stores at all (then the key is None). Says which row is wrong instead of guessing. Also returns the columns not used."""
     if name.lower().endswith(".xlsx"):
         raw = pd.read_excel(file, engine="calamine", dtype=object)
     else:
@@ -354,30 +377,42 @@ def read_daily_targets(file, name: str) -> pd.DataFrame:
             raw = pd.read_csv(read_text(trial), dtype="string")
         finally:
             trial.unlink(missing_ok=True)
-    names = {str(c).strip().lower(): c for c in raw.columns}
+    low = lambda x: " ".join(str(x).lower().split())
+    names, known = {low(c): c for c in raw.columns}, {low(x): x for x in stores}
     found = {ours: next((names[c] for c in theirs if c in names), None) for ours, theirs in TARGET_COLUMNS.items()}
-    missing = [c for c, at in found.items() if at is None]
-    if missing:
-        raise ValueError(f"columns missing: {', '.join(missing)}")
-    df = pd.DataFrame({c: raw[at] for c, at in found.items()}).dropna(how="all")
-    df = df[df["target"].notna() & df["target"].astype("string").str.strip().ne("")]       # a day left empty is not changed
-    if df.empty:
+    if found["date"] is None:
+        raise ValueError("columns missing: date")
+    used = [c for c in found.values() if c is not None]
+    if found["target"] is not None:
+        blocks = [(None, found["target"])]
+    else:
+        blocks = [(known[c], at) for c, at in names.items() if c in known]
+        used = [found["date"], *(at for _, at in blocks)]
+        if not blocks:
+            raise ValueError("columns missing: target, or a column for each store with the store's name")
+    rows, by_row = {}, found["target"] is not None and found["store"] is not None
+    for store, column in blocks:
+        for n, d, x, who in zip(raw.index + 2, raw[found["date"]], raw[column], raw[found["store"]] if by_row else [None] * len(raw)):
+            if pd.isna(x) or not str(x).strip():                                          # a day left empty is not changed
+                continue
+            if by_row:
+                if pd.isna(who) or low(who) not in known:
+                    raise ValueError(f"row {n}: there is no store '{'' if pd.isna(who) else who}'. Your stores: {', '.join(stores)}")
+                store = known[low(who)]
+            try:
+                at = _day(d)
+                value = float(str(x).replace(",", "").replace("฿", "").strip())
+            except ValueError as e:
+                raise ValueError(f"row {n}: " + (str(e) if "date" in str(e) else f"can't read the target '{x}'")) from None
+            if not 0 <= value < 1e12:                                                     # also catches "nan" and "inf"
+                raise ValueError(f"row {n}: check the target")
+            if at in rows.setdefault(store, {}):
+                raise ValueError(f"row {n}: {at:%Y-%m-%d} is there twice" + (f" for {store}" if store else ". For targets per store, add a column store"))
+            rows[store][at] = round(value)
+    if not rows:
         raise ValueError("there are no targets in the file")
-    days, values = [], []
-    for n, d, x in zip(df.index + 2, df["date"], df["target"]):                            # row numbers as Excel shows them
-        try:
-            days.append(_day(d))
-            values.append(float(str(x).replace(",", "").replace("฿", "").strip()))
-        except ValueError as e:
-            raise ValueError(f"row {n}: " + (str(e) if "date" in str(e) else f"can't read the target '{x}'")) from None
-        if not 0 <= values[-1] < 1e12:                                                    # also catches "nan" and "inf"
-            raise ValueError(f"row {n}: check the target")
-    out = pd.DataFrame({"target": pd.Series(values, dtype=float).round().astype("int64").to_numpy(), "typed": "file"},
-                       index=pd.DatetimeIndex(days))
-    twice = out.index.duplicated()
-    if twice.any():
-        raise ValueError(f"{out.index[twice][0]:%Y-%m-%d} is there twice. Use one row per day, all stores together")
-    return out.sort_index()
+    return ({k: pd.DataFrame({"target": pd.Series(v, dtype="int64"), "typed": "file"}).sort_index() for k, v in rows.items()},
+            [str(c) for c in raw.columns if c not in used])
 
 
 def _day(x) -> pd.Timestamp:
