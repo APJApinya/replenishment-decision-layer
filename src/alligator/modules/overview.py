@@ -99,8 +99,10 @@ def worked_out(done, prices, arrivals, holidays, week, weeks: int) -> tuple:
     factor = outlook.factors(done, lines, campaigns, holidays, week, weeks, storage.revised("factors"), actions)
     ahead = outlook.expected(lines, plan, campaigns, log, storage.load("plan_history"), week, weeks, factor, arrivals, actions, typed)
     ahead = items.add_prices(ahead, prices, lines, campaigns, storage.actions(), typed)
+    daily = storage.daily_targets()
+    ahead = outlook.fit_targets(ahead, daily)
     stock = ov.stock_now(lines, prices, ahead)
-    out = campaigns, ahead, ov.by_day(done, ahead), stock, ov.judge(done, ahead, stock, lines, week, holidays)
+    out = campaigns, ahead, ov.by_day(done, ahead, daily), stock, ov.judge(done, ahead, stock, lines, week, holidays)
     st.session_state["ov_worked_out"] = (on, out)
     return out
 
@@ -289,7 +291,8 @@ def calculated(t, counted: dict, now: dict, done, week) -> None:
     st.html('<table class="ovt"><tr><th>Number</th><th>How</th><th>Result</th></tr>' + "".join(
         f"<tr><td>{a}</td><td>{b}</td><td>{c}</td></tr>" for a, b, c in rows) + "</table>")
     st.caption("Sales are kept per week. A week that crosses two months counts in both, by its days. Last year is the same weeks, 52 weeks earlier. "
-               "The target of a past week is its `plan` in the weekly sales table, at the price it sold for or at your Discount % target.")
+               "The target is your daily sales targets from the Data page. On days without one, a past week uses its `plan` in the weekly sales table, "
+               "at the price it sold for or at your Discount % target, and a coming week the targets of the Weekly Sales Plan.")
 
 
 # --- What's ahead --------------------------------------------------------------------

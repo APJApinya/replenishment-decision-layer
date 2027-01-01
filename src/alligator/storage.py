@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import datetime
+import re
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
@@ -58,7 +59,7 @@ def _read_json(name: str) -> dict:
 
 def settings() -> dict:
     return {"week": EXAMPLE_WEEK, "sheet_link": "", "campaigns_from": "example", "read_at": "", "learn_from": "", "price_start": {},
-            "gp_target": None, "too_much_weeks": None, "rules": {}, "channels": {}, "one_shop": False,
+            "gp_target": None, "too_much_weeks": None, "rules": {}, "channels": {}, "one_shop": False, "day_targets": {},
             **_read_json("settings.json")}
 
 
@@ -317,6 +318,74 @@ def save(name: str, df: pd.DataFrame) -> None:
 
 def back_to_example(name: str) -> None:
     (folder() / f"{name}.csv").unlink(missing_ok=True)
+
+
+# --- Sales target by day ------------------------------------------------------
+
+TARGET_COLUMNS = {"date": ["date", "day", "วันที่"], "target": ["target", "sales target", "เป้า", "เป้าหมาย", "เป้าขาย", "ยอดขายเป้าหมาย"]}
+
+
+def daily_targets() -> pd.DataFrame:
+    """The sales target per day in baht, all stores together: index = day, columns target and typed (rdl.day_targets).
+    Empty until the user makes or uploads one."""
+    path = folder() / "daily_targets.csv"
+    if not path.exists():
+        return pd.DataFrame({"target": pd.Series(dtype="int64"), "typed": pd.Series(dtype=object)}, index=pd.DatetimeIndex([]))
+    df = pd.read_csv(path, parse_dates=["date"], dtype={"typed": object}).set_index("date")
+    return df.assign(typed=df["typed"].fillna(""))
+
+
+def save_daily_targets(new: pd.DataFrame, year: int | None = None) -> None:
+    """Keep these days. With `year`, they replace everything that was there for that year."""
+    old = daily_targets()
+    old = old[~old.index.isin(new.index) & ((old.index.year != year) if year else True)]
+    both = pd.concat([x for x in (old, new) if len(x)]).sort_index() if len(old) or len(new) else new
+    _write(folder() / "daily_targets.csv", both.to_csv(index_label="date", date_format="%Y-%m-%d"))
+
+
+def read_daily_targets(file, name: str) -> pd.DataFrame:
+    """An uploaded Excel or CSV file with a target per day. Says which row is wrong instead of guessing."""
+    if name.lower().endswith(".xlsx"):
+        raw = pd.read_excel(file, engine="calamine", dtype=object)
+    else:
+        trial = folder() / "daily_targets.upload.new"
+        trial.write_bytes(file.read())
+        try:
+            raw = pd.read_csv(read_text(trial), dtype="string")
+        finally:
+            trial.unlink(missing_ok=True)
+    names = {str(c).strip().lower(): c for c in raw.columns}
+    found = {ours: next((names[c] for c in theirs if c in names), None) for ours, theirs in TARGET_COLUMNS.items()}
+    missing = [c for c, at in found.items() if at is None]
+    if missing:
+        raise ValueError(f"columns missing: {', '.join(missing)}")
+    df = pd.DataFrame({c: raw[at] for c, at in found.items()}).dropna(how="all")
+    df = df[df["target"].notna() & df["target"].astype("string").str.strip().ne("")]       # a day left empty is not changed
+    if df.empty:
+        raise ValueError("there are no targets in the file")
+    days, values = [], []
+    for n, d, x in zip(df.index + 2, df["date"], df["target"]):                            # row numbers as Excel shows them
+        try:
+            days.append(_day(d))
+            values.append(float(str(x).replace(",", "").replace("฿", "").strip()))
+        except ValueError as e:
+            raise ValueError(f"row {n}: " + (str(e) if "date" in str(e) else f"can't read the target '{x}'")) from None
+        if not 0 <= values[-1] < 1e12:                                                    # also catches "nan" and "inf"
+            raise ValueError(f"row {n}: check the target")
+    out = pd.DataFrame({"target": pd.Series(values, dtype=float).round().astype("int64").to_numpy(), "typed": "file"},
+                       index=pd.DatetimeIndex(days))
+    twice = out.index.duplicated()
+    if twice.any():
+        raise ValueError(f"{out.index[twice][0]:%Y-%m-%d} is there twice. Use one row per day, all stores together")
+    return out.sort_index()
+
+
+def _day(x) -> pd.Timestamp:
+    """A day from an Excel date or text, also in the Buddhist calendar."""
+    if isinstance(x, (datetime, date)):
+        x = f"{x:%Y-%m-%d}"
+    text = re.sub(r"\b(2[45]\d\d)\b", lambda m: str(int(m[1]) - 543), str(x).strip().removesuffix(" 00:00:00"))
+    return parse_date(text)
 
 
 # --- Campaigns --------------------------------------------------------------

@@ -411,8 +411,8 @@ def upload_campaigns() -> None:
 
 def data_page() -> None:
     st.title("Data")
-    lines, prices, weekly, past, arrivals, holidays, history = st.tabs(
-        ["Stock and sales", "Items and prices", "Weekly sales", "Past sales", "DC arrivals", "Thai holidays", "Plan history"])
+    lines, targets, prices, weekly, past, arrivals, holidays, history = st.tabs(
+        ["Stock and sales", "Sales targets", "Items and prices", "Weekly sales", "Past sales", "DC arrivals", "Thai holidays", "Plan history"])
     with lines:
         st.caption("One row per store, product and color. Changes count after you press Save.")
         try:
@@ -442,6 +442,9 @@ def data_page() -> None:
             "warehouse_units": st.column_config.NumberColumn(
                 "warehouse_units", help="DC stock of this color, the same on every store's row"),
             "on_order": st.column_config.NumberColumn("on_order", help="On the way to the store")})
+    with targets:
+        from alligator.modules import day_targets
+        day_targets.show()
     week = st.column_config.TextColumn("week", help="First day of the week, YYYY-MM-DD")
     with prices:
         st.caption("One row per product and color, for the prices, discount % and GP % on the Weekly Sales Plan page. "

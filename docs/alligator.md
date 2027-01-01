@@ -175,7 +175,7 @@ Not in it yet: the weather forecast.
 **Campaigns.** Each campaign's impact by week, as the calculation uses it, with the button that
 opens the Google Sheet and the steps to connect it.
 
-**Data.** Stock and sales, items and prices, weekly sales, DC arrivals, Thai holidays and plan history: edit in the table, or
+**Data.** Stock and sales, sales targets, items and prices, weekly sales, DC arrivals, Thai holidays and plan history: edit in the table, or
 download and upload a CSV. Two imports read Excel files from the shop system (`src/alligator/receipts.py`):
 
 - *Past sales*: receipt lines. Only date, store, receipt number, item, class, units, price and discount type are read;
@@ -185,6 +185,21 @@ download and upload a CSV. Two imports read Excel files from the shop system (`s
 - *Item master*: fills empty prices, costs and categories, by SKU or by product name and color.
 
 Both stay in `data/alligator/` on your computer. Never commit them, or numbers learned from them.
+
+*Sales targets* (`day_targets.py`, `src/rdl/day_targets.py`): the sales target per day in baht, with VAT, all stores together.
+
+- Type a target for the year and the app suggests a split: month × weekday × holiday. Or upload Excel or CSV with `date` and `target`.
+  An upload changes only the days in it. Dates in the Buddhist calendar work too.
+- With receipts of at least 56 days (tab Past sales), months, weekdays and holidays come from them. With only the weekly sales table, months and
+  the weeks of Songkran, New Year and Chinese New Year do, and weekends start from a guess (`day_targets` in `config/plan.yaml`).
+  Where the same months were seen a year apart, growth is taken out, so it does not look like season.
+- A holiday effect smaller than what a day can be off by chance counts as none. A holiday not seen yet counts like a Sunday.
+- Every month and day can be typed over. *Keep the total*: the month's other days, or the other months, share the difference. *Change the
+  total*: nothing else moves. Typed numbers stay until you replace them. An empty cell goes back to the suggestion.
+- The Overview uses these targets on every day that has one, before the weekly ones. The Weekly Sales Plan scales its suggested item targets to them in
+  weeks with a target on all 7 days. Item targets typed there stay. Demand and ship QTY do not change.
+- Actual sales are kept per week and count evenly over its days, so a month that starts mid-week compares a little roughly.
+- Not in it: targets per store, and campaigns in the split.
 
 It starts with the invented numbers in `examples/weekly_plan/`. Once your stock table has items of
 your own, the example weekly sales and arrivals are no longer used.
@@ -226,6 +241,7 @@ The engine (`src/rdl/`) knows nothing about the interface (`src/alligator/`).
 | `outlook.py` | Past and coming weeks side by side, the stock situation, the weekly grid |
 | `advice.py` | Money against target, the biggest problems and what to do, before and after |
 | `google_sheet.py` | Reads the sheet |
+| `day_targets.py`, `modules/day_targets.py` | Sales targets per day: numbers and page |
 | `storage.py` | Files in `data/alligator/`, and checks on what is entered |
 
 For a new module, add a file in `modules/` with its own `PAGES` list and name it in `MODULES`.
