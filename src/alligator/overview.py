@@ -73,9 +73,10 @@ def event(p: Period, holidays: pd.DataFrame, campaigns: pd.DataFrame) -> str:
 
 # --- Money per day -------------------------------------------------------------
 
-def by_day(done: pd.DataFrame, ahead: pd.DataFrame) -> pd.DataFrame:
+def by_day(done: pd.DataFrame, ahead: pd.DataFrame, daily: pd.DataFrame | None = None) -> pd.DataFrame:
     """One row per day, all items together. A week counts evenly over its 7 days, so a week that crosses a month
-    is shared between the two months. Days without data are empty: they are not days without sales."""
+    is shared between the two months. Days without data are empty: they are not days without sales.
+    `daily`: the targets per day of the Data page, a column per store. They come before the weekly ones."""
     fee = rules.fees({*done["store"], *ahead["store"]})
     past = done.assign(target_value=done["target"] * items.target_price(done, "sell_price"), forecast=False)
     # A week in which a line that sold has no target has no target as a whole: half of one would look like a good week.
@@ -99,6 +100,11 @@ def by_day(done: pd.DataFrame, ahead: pd.DataFrame) -> pd.DataFrame:
     out = weeks.loc[weeks.index.repeat(7)]
     out[numbers] = out[numbers].astype(float) / 7
     out.index = pd.date_range(full[0], periods=len(out), freq="D")
+    if daily is not None and len(daily):
+        own = daily.sum(axis=1).reindex(out.index).astype(float)
+        # The discount in the target stays what the items say.
+        out["target_full"] = out["target_full"].where(own.isna(), own * out["target_full"] / out["target_value"].where(out["target_value"] > 0))
+        out["target_value"] = own.fillna(out["target_value"])
     return out
 
 

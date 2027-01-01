@@ -12,7 +12,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from alligator import advice, edit_grid, items, outlook, planning, rules, storage
+from alligator import advice, day_targets, edit_grid, items, outlook, planning, rules, storage
 from alligator.modules.replenishment import campaign_status, refresh_sheet, the_plan, tiles
 from rdl.actions import NEW_COLOR
 from rdl.campaigns import estimate_uplift
@@ -72,6 +72,9 @@ def show() -> None:
         return out.loc[out["week"] <= end, ["plan", "sales"]].sum()
 
     ahead = items.add_prices(run(plan, items.decisions(typed)), prices, lines, campaigns, storage.actions(), typed)
+    daily = day_targets.complete()
+    ahead = outlook.fit_targets(ahead, daily)
+    follow_daily(ahead[ahead["week"] <= end])
 
     def body():
         mine = filters(ahead)
@@ -158,7 +161,7 @@ def show() -> None:
 
     body()
     # Last, so that nothing above moves when it appears.
-    before_and_after(ahead, end, s["week"], [done, lines, campaigns, log, prices, history, arrivals, holidays])
+    before_and_after(ahead, end, s["week"], [done, lines, campaigns, log, prices, history, arrivals, holidays, daily])
 
 
 # --- For the manager -----------------------------------------------------------
@@ -240,6 +243,18 @@ def notes(todo: list[dict]) -> dict:
 def plain(x) -> str:
     """Text without Markdown meaning."""
     return "".join("\\" + c if c in "\\`*_[]<>$#~" else c for c in str(x))
+
+
+def follow_daily(ahead: pd.DataFrame) -> None:
+    """Say that the targets come from the daily ones, and what was typed here on top."""
+    weeks = ahead.groupby("week")["fitted"].any()
+    if not weeks.any():
+        return
+    text = "**Sales targets follow your daily targets** on the Data page, per store, shared over the items by expected sales"
+    text += "." if weeks.all() else f", in {weeks.sum()} of these {len(weeks)} weeks. The others have days without a daily target."
+    if ahead["typed_target"].any():
+        text += " Item targets you typed on this page stay as typed, so the total here can differ from your daily targets."
+    st.caption(text)
 
 
 def go_id() -> int:

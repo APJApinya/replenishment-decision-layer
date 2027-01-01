@@ -42,7 +42,7 @@ GROUPS = [
         _rule("alert_weeks", "For this many weeks in a row", "weeks", "overview.alert_weeks", 1, 8, "A longer wait gives fewer alerts."),
         _rule("floor", "Margin floor, after channel fees", "%", "overview.margin_floor", 0, 60,
               "Without an alert, no price is suggested below this.")]),
-    ("Targets", "#dbeafe", "What Sales planned and GP planned are compared with. The sales target itself is typed in the Weekly Sales Plan.", [
+    ("Targets", "#dbeafe", "What Sales planned and GP planned are compared with. The sales target itself is on the Data page, per day, or in the Weekly Sales Plan, per item.", [
         _rule("gp_target", "GP % target", "%", "overview.gp_target", 1, 100, "Before channel fees. Empty = no GP target."),
         _rule("discount_target", "Discount % target", "%", "overview.discount_target", 0, 90,
               "Gives the sales target its value in baht. Empty = the campaign prices you planned.")]),

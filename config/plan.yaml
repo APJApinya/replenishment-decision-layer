@@ -50,6 +50,11 @@ targets:
   trend_fade: 0.8
   max_weekly_trend: 0.05
 
+# A yearly sales target split into days (rdl/day_targets.py).
+day_targets:
+  # How busy each weekday is, until daily sales show it. A GUESS, not measured. Editable on the Data page.
+  weekday: {Mon: 1, Tue: 1, Wed: 1, Thu: 1, Fri: 1.1, Sat: 1.3, Sun: 1.3}
+
 # What a price cut does to sales (rdl/price_effect.py).
 price_effect:
   # Where it starts, by discount. Apinya's experience (Dec 2026): 20% off sells x1.5, 50% off x3, deeper more
