@@ -101,6 +101,7 @@ def read_campaign_sheet(campaigns_csv, results_csv) -> tuple[pd.DataFrame, pd.Da
     """The campaign sheet's two tabs as (all campaigns, log of measured ones)."""
     tab = _read_tab(campaigns_csv, "Campaign ID")
     c = tab[list(SHEET)].rename(columns=SHEET)
+    c["name"] = (tab["Name"].replace("", pd.NA) if "Name" in tab else c["campaign_id"]).fillna(c["campaign_id"])
     for col in ("discount", "planned_uplift"):
         c[col] = _number(c[col])
     c["discount"] = c["discount"].fillna(0)

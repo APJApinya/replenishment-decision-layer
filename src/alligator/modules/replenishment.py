@@ -589,10 +589,22 @@ def sales_plan() -> None:
     page.show()
 
 
+def overview_page() -> None:
+    from alligator.modules import overview as page
+    page.show()
+
+
+def settings_page() -> None:
+    from alligator.modules import settings as page
+    page.show()
+
+
 PAGES = [
+    dict(page=overview_page, title="Overview", icon=":material/dashboard:", url_path="overview", default=True),
     dict(page=recommendation, title="Allocation Recommendation", icon=":material/local_shipping:",
-         url_path="allocation", default=True),
+         url_path="allocation"),
     dict(page=sales_plan, title="Weekly Sales Plan", icon=":material/trending_up:", url_path="sales-plan"),
     dict(page=campaigns_page, title="Campaigns", icon=":material/campaign:", url_path="campaigns"),
     dict(page=data_page, title="Data", icon=":material/inventory_2:", url_path="data"),
+    dict(page=settings_page, title="Settings", icon=":material/tune:", url_path="settings"),
 ]

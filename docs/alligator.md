@@ -15,6 +15,37 @@ computer can open it, so there is no login.
 
 ## Pages
 
+**Overview.** The first page, for the owner (`overview.py`, `modules/overview.py`). Pick weekly, monthly, quarterly or yearly, and a period.
+
+- *Summary* and *Business Health*: actual sales, gross profit, stock value, Total Week Holding and cash recovered. Sales are kept per
+  week, so a week that crosses two months counts in both, by its days. Last year is the same weeks, 52 weeks earlier. A period in which
+  a week has no target shows none, instead of a target that is too low.
+- *What's ahead*: target (the baseline) against planned (the forecast of the Weekly Sales Plan), as a line or bar chart and a table. Stock that
+  is not ordered yet is not in the plan, so months far ahead fall below target. The page says how much of the gap that is.
+- *Items that need a decision*: obstacles and opportunities, the biggest in baht first. Each has what happened, why, what happens if you do
+  nothing, and what each choice brings in the next 8 weeks.
+
+  | Tag | When | Suggestion |
+  |---|---|---|
+  | Behind target | Under 70% of its target, 2 weeks in a row | The price with the most cash, even below the margin floor: you decide. If sizes or stores were empty, refill first |
+  | Slow-moving | More than 12 weeks of stock at today's ordinary sales | The price with the most cash that keeps the margin floor, even if profit drops |
+  | Running out | A store loses sales within 8 weeks | Get a late delivery sooner, or order what can still arrive in time |
+  | Margin below floor | The planned price leaves less than the floor after fees | The price above the floor that earns the most |
+  | In the wrong store, Waiting at the DC | Another store or the DC has the missing units | Move or send them |
+  | Room for full price | Planned at a discount, while full price brings in more cash | Back to full price |
+  | Order you can cut | A delivery would leave too much stock | Cancel or delay it |
+  | Strong seller, Sells out next | Enough for 8 weeks, not for 12 | Reorder |
+  | Ahead of target | 10% or more above target, with enough stock | More space or a campaign |
+
+  Cash in = sales after VAT and channel fees, less the cost of a new order. Price choices treat all stores' stock as one, so they are an
+  estimate; campaign weeks keep their price. **Accept** puts a new price in the Weekly Sales Plan. The app can't place orders or move
+  stock, so for those it keeps your decision and says what to do. Decisions are kept per planning week and can be undone.
+- *Cash Recovered* counts sales, after VAT and fees, of the items that were slow-moving the first time the page opened with your own stock.
+
+**Settings.** The business rules in one place (`rules.py`). The defaults are in `config/plan.yaml`, what you type is in `settings.json`, and every
+page uses it. The channel fees and the 2 weeks for a new order are examples: type your own. Say per store whether it is your own store, Shopee or
+TikTok Shop, because that decides the fee. *My business has one shop* hides the Allocation page and suggestions to move stock.
+
 **Allocation Recommendation.** One row per store, product and color.
 
 - Five boxes on top stay in view and filter the table when clicked.
@@ -45,7 +76,7 @@ The page starts with what a manager decides on, and keeps the planner's tools cl
   | Sells below cost | Raise the price, or accept it to clear stock |
   | Target above expected demand | Decide on a campaign, new items or the store layout |
 
-  The 12 weeks can be changed on the page. 12 and 4 are our own choices, in `config/plan.yaml`.
+  The 12 weeks can be changed on the page or in Settings. 12 and 4 are our own choices.
 - *Stock situation*: by product and color, by product, or by store. **Running out** = a store can't
   sell its full demand in at least one week. **Getting low** = no lost sales, but the DC is empty and
   can't fill a store to target stock. **Too much** = see above. **Enough** = none of these. Tick a row to see only that one below.
@@ -175,6 +206,10 @@ sheet but never change it. The Campaigns page has the steps.
 Everything you enter is in `data/alligator/` on your computer: data, edits, the sheet copy and the
 Google key. Git ignores that folder. Never commit or share the key.
 
+## The icon
+
+The browser tab and the logo use `src/alligator/icon.png`. To change it, replace that file with another square PNG.
+
 ## Adding a module
 
 The engine (`src/rdl/`) knows nothing about the interface (`src/alligator/`).
@@ -184,6 +219,9 @@ The engine (`src/rdl/`) knows nothing about the interface (`src/alligator/`).
 | `app.py` | The shell: logo, menu, look |
 | `modules/__init__.py` | The list of modules in the menu |
 | `modules/replenishment.py`, `modules/sales_plan.py` | The pages above |
+| `modules/overview.py`, `modules/settings.py` | The first page, and the rules |
+| `overview.py` | Money per period, and the items that need a decision |
+| `rules.py` | The business rules: defaults and what the user typed |
 | `planning.py` | Runs the engine, applies edits, builds the steps shown |
 | `outlook.py` | Past and coming weeks side by side, the stock situation, the weekly grid |
 | `advice.py` | Money against target, the biggest problems and what to do, before and after |

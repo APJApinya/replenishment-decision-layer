@@ -68,8 +68,19 @@ price_effect:
 money:
   vat_in_price: 0.07       # selling prices include 7% VAT, costs do not
   unknown_cost: 0.375      # share of the full price, where an item has no cost: Apinya's 35-40%
+  # What each sales channel keeps of the selling price. EXAMPLE rates: type your own on the Settings page.
+  fees: {own: 0.02, shopee: 0.14, tiktok: 0.16}
 
 # For the stock warnings on the Weekly Sales Plan page. Our own choices, not measured.
 stock:
   too_much_weeks: 12       # left at the end of the period for more ordinary weeks than this. Editable on the page
   keep_weeks: 4            # what a store keeps when stock is moved to another store
+  order_weeks: 2           # from a new order to the stores. Our guess: every supplier differs
+  low_weeks: 4             # fewer weeks of stock than this is marked red
+
+# For the Overview page. Approved by Apinya on a sample page (January 2027), not measured.
+overview:
+  alert_below: 0.70        # an item under this share of its target ...
+  alert_weeks: 2           # ... for this many weeks in a row is behind target
+  margin_floor: 0.30       # after channel fees. No price is suggested below it, unless the item is behind target
+  holding_weeks: 10        # target for Total Week Holding

@@ -10,12 +10,12 @@ import numpy as np
 import pandas as pd
 
 from rdl.actions import NEW_COLOR, effect, new_items
-from rdl.config import load_yaml
 from rdl.outlook import campaign_list, project, running
-from rdl.targets import WEEK, YEAR, split, suggest
+from rdl.targets import WEEK, YEAR, growth as change, split, suggest
 
+from . import rules, storage
 from .advice import too_much
-from .items import average, item_of, ratios
+from .items import average, item_of, ratios, stock_targets as typed_stock, target_price
 from .planning import line_key, number
 from .storage import LINE
 
@@ -28,7 +28,7 @@ def forecast(lines, plan, campaigns, log, history, week, weeks, growth, arrivals
     new items (rdl.actions) are extra rows."""
     known = lines["campaign_id"].isin(campaigns["campaign_id"])
     out = project(lines.assign(campaign_id=lines["campaign_id"].where(known)), plan, campaigns, log,
-                  history, f"{pd.Timestamp(week):%Y-%m-%d}", weeks, growth, arrivals, cfg or load_yaml("plan.yaml"),
+                  history, f"{pd.Timestamp(week):%Y-%m-%d}", weeks, growth, arrivals, cfg or rules.config(),
                   list(actions), stock_targets)
     out["dc_now"] = out.set_index(["style", "color"]).index.map(
         lines.groupby(["style", "color"])["warehouse_units"].first())
@@ -72,7 +72,7 @@ def by_week(done: pd.DataFrame, ahead: pd.DataFrame, dc: pd.DataFrame, start, en
     basic = ["sales", "target", "opening", "delivered", "closing", "value", "full_value", "cost_value"]
     ahead = ahead.assign(plain=ahead["base_plan"] / ahead["campaign"].where(ahead["campaign"] > 0),
                          boosted=ahead["base_plan"] * ahead["boost"],
-                         target_value=(ahead["target"] * ahead["plan_price"]).where(ahead["value"].notna()))
+                         target_value=(ahead["target"] * target_price(ahead, "plan_price")).where(ahead["value"].notna()))
     out = pd.concat([total(done, basic), total(ahead, basic + ["plan", "base_plan", "lost", "target_stock", "plain",
                                                              "boosted", "target_value"])]).reindex(weeks)
     out = ratios(out)
@@ -111,7 +111,7 @@ def situation(done: pd.DataFrame, ahead: pd.DataFrame, start, end, by=LINE, whol
     end = pd.Timestamp(end)
     inside = ahead[ahead["week"] <= end]
     over = too_much(ahead if whole is None or by == LINE else whole, end,
-                    weeks or load_yaml("plan.yaml")["stock"]["too_much_weeks"], by)
+                    weeks or rules.config()["stock"]["too_much_weeks"], by)
     done = done[done["week"] >= pd.Timestamp(start)]
     sold = {k: g.groupby("week")["sales"].sum() for k, g in done.groupby(by)}
     next_plan = ahead[ahead["week"] == end + WEEK].groupby(by)["plan"].sum()
@@ -173,7 +173,8 @@ def without_campaigns(done: pd.DataFrame, lines: pd.DataFrame, campaigns: pd.Dat
 
 def factors(done, lines, campaigns, holidays, week, weeks, typed: dict, actions=()) -> pd.DataFrame:
     """The suggested trend and holiday multipliers, with what the user typed on top."""
-    out = suggest(done, holidays, week, weeks, without_campaigns(done, lines, campaigns, actions))
+    out = suggest(done, holidays, week, weeks, without_campaigns(done, lines, campaigns, actions),
+                  rules.config()["targets"])
     for w, values in typed.items():
         for name, value in values.items():
             if pd.Timestamp(w) in out.index[1:]:
@@ -188,6 +189,13 @@ def add_targets(ahead: pd.DataFrame, typed: dict) -> pd.DataFrame:
     own = [typed.get(f"{w:%Y-%m-%d}", {}).get(k) for w, k in zip(ahead["week"], ahead["key"])]
     own = pd.Series(own, index=ahead.index, dtype=float)
     return ahead.assign(target=own.fillna(ahead["base_plan"]), typed_target=own.notna())
+
+
+def expected(lines, plan, campaigns, log, history, week, weeks, factor, arrivals, actions, typed) -> pd.DataFrame:
+    """The forecast with everything the user typed in it, and its targets. `typed`: what was typed per item."""
+    out = forecast(lines, plan, campaigns, log, history, week, weeks, change(factor), arrivals, actions=actions,
+                   stock_targets=typed_stock(typed))
+    return add_targets(out, storage.revised("targets"))
 
 
 def revise(typed: dict, ahead: pd.DataFrame, new: dict) -> dict:
@@ -258,7 +266,7 @@ ROWS = [
     (None, "Stock", "", ""),
     ("closing", "Store stock at end", "Stock at start + delivered − sales", "n"),
     ("total_cover", "Weeks of stock, stores + DC", "(Stock at end in every store + DC stock at end) ÷ the next "
-     "week's expected demand of every store. Red below 4 weeks", "1"),
+     "week's expected demand of every store. Red when it is low: see Settings", "1"),
     ("lost", "Lost sales", "Expected demand the stores can't sell because they have no stock", "n"),
     (FOLD, "Factors behind the forecast", "", ""),
     ("base_plan", "Suggested target", "Normal sales × trend × holiday × price × campaign, before your own actions", "n"),
@@ -292,7 +300,6 @@ ITEM_MORE = [
 ]
 TOTAL = ""                      # the name of the all-items rows in `edit`
 BOLD = ("sales", "closing")
-LOW_COVER = 4
 
 
 def text(value, kind: str) -> str:
@@ -320,6 +327,7 @@ def grid(table: pd.DataFrame, items: dict | None = None, edit: dict | None = Non
     Rows with data-in stay hidden until the heading with the same data-g is clicked. `notes`: {name: text} in the heading.
     """
     edit = edit or {}
+    low = rules.config()["stock"]["low_weeks"]
     safe = html.escape
     box = lambda key, value, yours, label: (f'data-k="{key}" data-v="{"" if pd.isna(value) else f"{value:.6g}"}" '
                                             f'tabindex="0" role="button" aria-label="{safe(label)}"'
@@ -336,7 +344,7 @@ def grid(table: pd.DataFrame, items: dict | None = None, edit: dict | None = Non
         mine, cells = edit.get(name, {}), []
         typed = mine.get("cells", {}).get(EDITABLE.get(field), {})
         for w, value, f, lost in zip(t.index, t[field], t["forecast"], t["lost"]):
-            bad = f and ((field == "lost" and value > 0) or (field == "total_cover" and value < LOW_COVER)
+            bad = f and ((field == "lost" and value > 0) or (field == "total_cover" and value < low)
                          or (field == "gp" and value < 0) or (field == "closing" and name and lost > 0))
             can = w in typed
             if can and field in ("campaign", "factor", "price"):            # what the user typed, without other actions
