@@ -206,6 +206,10 @@ sheet but never change it. The Campaigns page has the steps.
 Everything you enter is in `data/alligator/` on your computer: data, edits, the sheet copy and the
 Google key. Git ignores that folder. Never commit or share the key.
 
+## The icon
+
+The browser tab and the logo use `src/alligator/icon.png`. To change it, replace that file with another square PNG.
+
 ## Adding a module
 
 The engine (`src/rdl/`) knows nothing about the interface (`src/alligator/`).

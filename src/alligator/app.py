@@ -3,9 +3,9 @@ import streamlit as st
 
 from alligator import rules
 from alligator.modules import MODULES
-from alligator.style import CSS, LOGO
+from alligator.style import CSS, ICON, LOGO
 
-st.set_page_config(page_title="Alligator project", page_icon="🐊", layout="wide")
+st.set_page_config(page_title="Alligator project", page_icon=str(ICON), layout="wide")
 st.html(CSS)
 st.logo(LOGO, size="large")
 # One shop has nothing to allocate between stores.

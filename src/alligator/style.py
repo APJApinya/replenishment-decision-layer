@@ -1,8 +1,14 @@
 """The look of the earlier replenishment app: grey page, white cards, black borders."""
 
-LOGO = """<svg xmlns="http://www.w3.org/2000/svg" width="190" height="32" viewBox="0 0 190 32">
-<text x="0" y="24" font-size="22">🐊</text>
-<text x="32" y="22" font-family="Helvetica, Arial, sans-serif" font-size="17" font-weight="700"
+import base64
+from pathlib import Path
+
+# The browser tab and the logo both use this picture. To change the icon, replace the file with another square PNG.
+ICON = Path(__file__).with_name("icon.png")
+
+LOGO = f"""<svg xmlns="http://www.w3.org/2000/svg" width="194" height="32" viewBox="0 0 194 32">
+<image x="0" y="2" width="28" height="28" href="data:image/png;base64,{base64.b64encode(ICON.read_bytes()).decode()}"/>
+<text x="36" y="22" font-family="Helvetica, Arial, sans-serif" font-size="17" font-weight="700"
  fill="#1a1a1a">Alligator project</text></svg>"""
 
 TILES = {"ship": "#dbeafe", "units": "#dcfce7", "campaign": "#ede9fe", "short": "#fee2e2",
