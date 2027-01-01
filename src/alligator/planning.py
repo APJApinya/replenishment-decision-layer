@@ -10,9 +10,9 @@ import pandas as pd
 
 from rdl.actions import effect, with_effect
 from rdl.campaigns import estimate_uplift, weekly_impacts
-from rdl.config import load_yaml
 from rdl.weekly_plan import PlanHistory, normal_sales, plan_lines, service_levels
 
+from . import rules
 from .storage import LINE
 
 
@@ -24,7 +24,7 @@ def calculate(lines, campaigns, log, history, week, cfg=None, actions=()) -> pd.
     """The engine's plan. A line whose campaign is not in the sheet is planned
     without it and marked in `missing_campaign`, so one typo can't stop the week.
     `actions`: the user's decisions to sell more (rdl.actions)."""
-    cfg = cfg or load_yaml("plan.yaml")
+    cfg = cfg or rules.config()
     known = lines["campaign_id"].isin(campaigns["campaign_id"])
     names = [line_key(r) for r in lines.to_dict("records")]
     now = effect(actions, names, week)
@@ -106,7 +106,7 @@ def group(df: pd.DataFrame, by: list[str]) -> pd.DataFrame:
 
 def campaign_weeks(campaign: dict, log: pd.DataFrame, cfg=None):
     """(estimate, impact of each week) as the engine works them out in plan_lines."""
-    cfg = cfg or load_yaml("plan.yaml")
+    cfg = cfg or rules.config()
     e = estimate_uplift(campaign, log[log["campaign_id"] != campaign["campaign_id"]], cfg["campaigns"])
     fade = cfg["campaigns"]["fade"] if pd.isna(campaign["fade"]) else campaign["fade"]
     return e, weekly_impacts(e.uplift, -(-campaign["days"] // 7), fade, [np.nan] + campaign["own"])
@@ -119,7 +119,7 @@ def number(x, digits: int = 1) -> str:
 
 def explain(r: dict, campaigns: pd.DataFrame, log: pd.DataFrame, week, cfg=None) -> list[dict]:
     """The working for one line: step, sum, result and where the number comes from."""
-    cfg = cfg or load_yaml("plan.yaml")
+    cfg = cfg or rules.config()
     steps = []
 
     def add(step, how, result, source):

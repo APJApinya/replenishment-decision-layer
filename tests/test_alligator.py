@@ -187,7 +187,7 @@ def test_links_and_keys_are_checked():
 def _open():
     pytest.importorskip("streamlit")
     from streamlit.testing.v1 import AppTest
-    return AppTest.from_file(str(storage.ROOT / "src/alligator/app.py"), default_timeout=30).run()
+    return AppTest.from_function(_page, args=("recommendation",), default_timeout=30).run()
 
 
 def test_pages_open_and_tiles_filter():

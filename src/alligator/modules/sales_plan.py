@@ -12,12 +12,10 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from alligator import advice, edit_grid, items, outlook, planning, storage
+from alligator import advice, edit_grid, items, outlook, planning, rules, storage
 from alligator.modules.replenishment import campaign_status, refresh_sheet, the_plan, tiles
 from rdl.actions import NEW_COLOR
 from rdl.campaigns import estimate_uplift
-from rdl.config import load_yaml
-from rdl.targets import growth
 
 BACK, AHEAD, MAX_AHEAD = 4, 8, 26              # weeks shown at first, and the furthest forecast
 MAX_ITEMS = 30                                  # in the weekly grid
@@ -63,9 +61,7 @@ def show() -> None:
     history = storage.load("plan_history")
 
     def run(plan, actions):
-        out = outlook.forecast(lines, plan, campaigns, log, history, week, weeks, growth(factor), arrivals,
-                               actions=actions, stock_targets=items.stock_targets(typed))
-        return outlook.add_targets(out, storage.revised("targets"))
+        return outlook.expected(lines, plan, campaigns, log, history, week, weeks, factor, arrivals, actions, typed)
 
     def trial(action):
         """Expected demand and sales in the period if this action were added, all products together."""
@@ -83,7 +79,7 @@ def show() -> None:
             st.info("Nothing matches.")
             return
         whole = ahead[ahead["item"].isin(mine["item"])]             # every store of the items shown
-        limit = s["too_much_weeks"] or load_yaml("plan.yaml")["stock"]["too_much_weeks"]
+        limit = rules.config()["stock"]["too_much_weeks"]
         of_mine = done[done["key"].isin(mine["key"])]
         with st.container(key="card_money"):
             money_section(outlook.by_week(of_mine, mine, ahead, start, end), whole[whole["week"] <= end], end, s["gp_target"])
@@ -269,10 +265,16 @@ def try_markdown(item: str, m: dict, week: str) -> None:
     next_targets()
 
 
+def rules_now() -> str:
+    """The rules, without the discount levels: those are choices on this page."""
+    s = storage.settings()
+    return repr((s["rules"], s["channels"], s["one_shop"]))
+
+
 def before_and_after(ahead: pd.DataFrame, end, week: str, data: list) -> None:
     """What the last change did, for all items, with a way back. It compares with the page as it was before,
     so it only shows while the period and the data stay the same."""
-    now = {"on": (week, end, hashlib.md5(pickle.dumps([d.to_csv() for d in data])).hexdigest()),
+    now = {"on": (week, end, rules_now(), hashlib.md5(pickle.dumps([d.to_csv() for d in data])).hexdigest()),
            "choices": storage.choices(week), "totals": advice.totals(ahead, end)}
     old = st.session_state.get("plan_seen")
     if old and old["on"] == now["on"] and old["choices"] != now["choices"]:
@@ -561,7 +563,7 @@ def campaign_form(version: int, action: dict, log: pd.DataFrame, campaigns: pd.D
     kinds, groups = sorted(campaigns["type"].dropna().unique()), lines["category"].dropna().unique()
     kind = a.selectbox("Type", kinds, key=f"camp_type_{version}", accept_new_options=True)
     discount = c.number_input("Discount %", 0, 90, 0, step=5, key=f"camp_discount_{version}")
-    cfg = load_yaml("plan.yaml")["campaigns"]
+    cfg = rules.config()["campaigns"]
     e = estimate_uplift({"type": kind, "category": groups[0] if len(groups) == 1 else "", "discount": discount / 100, "days": 7 * action["weeks"],
                          "month": pd.Timestamp(action["start"]).month}, log, cfg)
     if e.source == "none":
@@ -633,7 +635,7 @@ def price_warnings(whole: pd.DataFrame) -> None:
     known = storage.load("items").dropna(subset=["cost"])
     guess = [i for i in whole.loc[whole["full_price"].notna(), "item"].unique() if i not in set(items.item_of(known))]
     if guess:
-        share = load_yaml("plan.yaml")["money"]["unknown_cost"]
+        share = rules.config()["money"]["unknown_cost"]
         st.caption(f"Estimated cost, {share:.1%} of full price, for {', '.join(guess[:5]).replace(' | ', ' ')}"
                    + (f" and {len(guess) - 5} more" if len(guess) > 5 else "")
                    + ". GP % is only as good as this estimate. Add the cost on the Data page, tab Items and prices.")

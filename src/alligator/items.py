@@ -12,12 +12,11 @@ import pandas as pd
 
 from rdl.actions import NEW_COLOR
 from rdl.campaigns import impact_in_week
-from rdl.config import load_yaml
 from rdl.outlook import campaign_list, running
 from rdl.price_effect import PriceEffect, discount_weeks, learn
 from rdl.targets import WEEK, split
 
-from . import receipts, storage
+from . import receipts, rules, storage
 from .planning import line_key
 
 
@@ -85,7 +84,7 @@ def last_week_discounts(typed: dict) -> list[tuple]:
 
 
 def _is_discount(x: float) -> bool:
-    return x >= load_yaml("plan.yaml")["price_effect"]["smallest_discount"] - 1e-9
+    return x >= rules.config()["price_effect"]["smallest_discount"] - 1e-9
 
 
 def _full_prices() -> dict:
@@ -117,7 +116,7 @@ def price_effect(before: bool = False) -> PriceEffect:
     weeks = [receipts.discount_weeks()]
     if not storage.is_example("weekly_sales"):
         weeks.append(_table_discounts(campaigns, receipts.last_day()))
-    cfg = {**load_yaml("plan.yaml")["price_effect"], "start": price_start()}
+    cfg = rules.config()["price_effect"]
     all_seen = learn(weeks, log, dict(zip(campaigns["campaign_id"], campaigns["start"])), cfg).seen
     first = storage.learn_from()
     week = pd.to_datetime(all_seen["week"])
@@ -151,8 +150,7 @@ def product_effects(products: list[str]) -> pd.DataFrame:
 
 def price_start() -> dict:
     """{discount: multiplier} to start from: the settings, or what the user typed over them."""
-    typed = storage.settings()["price_start"]
-    return {d: typed.get(f"{d:g}", x) for d, x in load_yaml("plan.yaml")["price_effect"]["start"].items()}
+    return rules.config()["price_effect"]["start"]
 
 
 def _table_discounts(campaigns: pd.DataFrame, after) -> pd.DataFrame:
@@ -277,7 +275,7 @@ def with_items(df: pd.DataFrame, items: pd.DataFrame, actions=()) -> pd.DataFram
                                      index=df.index, dtype=dtype)
     full, cost = get("full_price", float), get("cost", float)
     return df.assign(item=item_of(df), category=get("category", object), full_price=full,
-                     cost=cost.fillna(full * load_yaml("plan.yaml")["money"]["unknown_cost"]))
+                     cost=cost.fillna(full * rules.config()["money"]["unknown_cost"]))
 
 
 def add_money(df: pd.DataFrame) -> pd.DataFrame:
@@ -288,9 +286,15 @@ def add_money(df: pd.DataFrame) -> pd.DataFrame:
     return df.assign(value=sales * df["sell_price"], full_value=sales * df["full_price"], cost_value=sales * df["cost"])
 
 
+def target_price(df: pd.DataFrame, otherwise: str) -> pd.Series:
+    """What a unit of the sales target should bring in: full price less the discount target. Without one, `otherwise`."""
+    off = rules.config()["overview"]["discount_target"]
+    return df[otherwise] if off is None else df["full_price"] * (1 - off)
+
+
 def ratios(out: pd.DataFrame) -> pd.DataFrame:
     """Discount % and GP % from summed values. Prices hold VAT and costs do not, so VAT comes off first."""
-    net = out["value"] / (1 + load_yaml("plan.yaml")["money"]["vat_in_price"])
+    net = out["value"] / (1 + rules.config()["money"]["vat_in_price"])
     value, full = out["value"].where(out["value"] > 0), out["full_value"].where(out["full_value"] > 0)
     return out.assign(discount=1 - out["value"] / full, gp_value=net - out["cost_value"],
                       gp=(net - out["cost_value"]) / net.where(value > 0))

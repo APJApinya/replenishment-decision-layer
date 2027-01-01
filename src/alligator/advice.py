@@ -6,10 +6,9 @@ import numpy as np
 import pandas as pd
 
 from rdl.actions import NEW_COLOR
-from rdl.config import load_yaml
 from rdl.targets import WEEK
 
-from . import items, storage
+from . import items, rules, storage
 from .storage import LINE
 
 COLOR = ["style", "color"]
@@ -44,7 +43,7 @@ def too_much(ahead: pd.DataFrame, end, weeks: float, by: list[str]) -> pd.Series
 def money(table: pd.DataFrame, gp_target: float | None) -> dict:
     """The coming weeks of outlook.by_week in total: {name: (now, target, last year)}, None where unknown."""
     t = table[table["forecast"]]
-    net = 1 + load_yaml("plan.yaml")["money"]["vat_in_price"]
+    net = 1 + rules.config()["money"]["vat_in_price"]
     full = lambda c: float(t[c].sum()) if t[c].notna().all() and t[c].sum() > 0 else None
     value, goal, gp = t["value"].sum(), t["target_value"].sum(), t["gp_value"].sum()
     before, gp_before = full("last_year_value"), None
@@ -115,14 +114,14 @@ def problems(ahead: pd.DataFrame, end, weeks: float) -> list[dict]:
             out.append({"kind": "out", "item": item, "units": lost,
                         "value": (g["lost"] * g["sell_price"]).sum(min_count=1), "week": first,
                         "text": f"{name} runs out in the week of {day(first)}",
-                        "action": _restock(ahead, g, first, lost, end)})
+                        "action": _restock(ahead, g, lost, end)})
         extra = over[(style, color)]
         if extra >= 1:
             effect = effect or items.price_effect()
             m = markdown(g, item, extra, effect)
             out.append({"kind": "over", "item": item, "units": extra, "value": extra * g["cost"].iloc[0],
                         "text": f"{name} has too much stock", "markdown": m, "action": _clear(g, m, extra)})
-        net = g["value"] / (1 + load_yaml("plan.yaml")["money"]["vat_in_price"]) - g["cost_value"]
+        net = g["value"] / (1 + rules.config()["money"]["vat_in_price"]) - g["cost_value"]
         if net[net < 0].sum() <= -1:
             first = g.loc[net < 0, "week"].min()
             out.append({"kind": "loss", "item": item, "units": g.loc[net < 0, "sales"].sum(), "value": -net[net < 0].sum(),
@@ -137,34 +136,43 @@ def problems(ahead: pd.DataFrame, end, weeks: float) -> list[dict]:
     return sorted(out, key=lambda p: -np.nan_to_num(p["value"]))
 
 
-def _restock(ahead, g, first, lost, end) -> str:
-    """Where the missing units can come from: the DC, other stores, then a new order."""
-    week, rest, say = g["week"].min(), lost, []
+def missing_units(ahead, g, lost, end) -> dict:
+    """Where the units that are missing can come from: {"dc", "move", "givers", "takers", "due", "due_week", "order", "first"}."""
+    first, rest = g.loc[g["lost"] > 0, "week"].min(), lost
     dc = g[g["week"] == first].iloc[0]
     at_dc = min(max(dc["dc_closing"] - dc["dc_arrivals"], 0), rest)
-    if at_dc >= 1:
-        say.append(f"Send about {at_dc:,.0f} more from the DC: raise "
-                   + ("ship QTY on the Allocation page." if first == week else "its stock target."))
-        rest -= at_dc
+    at_dc = at_dc if at_dc >= 1 else 0
+    rest -= at_dc
     # A store can give what it won't need in the weeks after the period.
     mine = ahead[(ahead["style"] == g["style"].iloc[0]) & (ahead["color"] == g["color"].iloc[0])]
     need = weekly_need(mine, end, ["store"])
     by_store = g.groupby("store")["lost"].sum()
     left = g[g["week"] == pd.Timestamp(end)].groupby("store")["closing"].sum()
-    spare = (left - load_yaml("plan.yaml")["stock"]["keep_weeks"] * need)[by_store == 0].clip(lower=0)
-    if spare.sum() >= 1 and rest >= 1:
-        n = min(spare.sum(), rest)
-        say.append(f"Move about {n:,.0f} from {', '.join(spare[spare >= 1].index)} to {', '.join(by_store[by_store > 0].index)}.")
-        rest -= n
-    if rest >= 1:
-        due = g.drop_duplicates("week")
-        due = due[(due["dc_arrivals"] > 0) & (due["week"] >= first)]
-        if len(due):
-            say.append(f"Ask for the {due['dc_arrivals'].sum():,.0f} units due from the week of {day(due['week'].iloc[0])} to come earlier.")
-        by = first - WEEK
+    spare = (left - rules.config()["stock"]["keep_weeks"] * need)[by_store == 0].clip(lower=0)
+    move = min(spare.sum(), rest) if spare.sum() >= 1 and rest >= 1 and not rules.one_shop() else 0
+    rest -= move
+    due = g.drop_duplicates("week")
+    due = due[(due["dc_arrivals"] > 0) & (due["week"] >= first)]
+    return {"first": first, "dc": at_dc, "move": move, "givers": list(spare[spare >= 1].index),
+            "takers": list(by_store[by_store > 0].index), "order": rest if rest >= 1 else 0,
+            "due": due["dc_arrivals"].sum(), "due_week": due["week"].iloc[0] if len(due) else None}
+
+
+def _restock(ahead, g, lost, end) -> str:
+    """The DC first, then other stores, then a new order."""
+    week, say, m = g["week"].min(), [], missing_units(ahead, g, lost, end)
+    if m["dc"]:
+        say.append(f"Send about {m['dc']:,.0f} more from the DC: raise "
+                   + ("ship QTY on the Allocation page." if m["first"] == week else "its stock target."))
+    if m["move"]:
+        say.append(f"Move about {m['move']:,.0f} from {', '.join(m['givers'])} to {', '.join(m['takers'])}.")
+    if m["order"]:
+        if m["due"]:
+            say.append(f"Ask for the {m['due']:,.0f} units due from the week of {day(m['due_week'])} to come earlier.")
+        by = m["first"] - WEEK
         when = (f", to reach the DC by the week of {day(by)}." if by >= week else
                 " now. They come too late for the first weeks, so some sales will still be lost.")
-        say.append(f"{'Or reorder' if len(due) else 'Reorder'} about {rest:,.0f} units{when}")
+        say.append(f"{'Or reorder' if m['due'] else 'Reorder'} about {m['order']:,.0f} units{when}")
     return " ".join(say)
 
 
@@ -180,7 +188,7 @@ def markdown(g: pd.DataFrame, item: str, extra: float, effect) -> dict | None:
     w = w[["factor" not in typed.get(f"{d:%Y-%m-%d}", {}).get(item, {}) for d in w.index]]
     if w.empty:
         return None
-    net = 1 + load_yaml("plan.yaml")["money"]["vat_in_price"]
+    net = 1 + rules.config()["money"]["vat_in_price"]
     plan, best = w["plan"].sum(), None
     last = g[g["week"] == g["week"].max()]
     left = last["closing"].sum() + last["dc_closing"].iloc[0]

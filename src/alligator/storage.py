@@ -45,6 +45,12 @@ def _write(path: Path, text: str) -> None:
     new.replace(path)
 
 
+def fingerprint() -> tuple:
+    """Changes when anything that moves the plan changes, so a page can keep its numbers until then."""
+    files = [p for p in folder().rglob("*") if p.is_file() and p.name not in ("decisions.json", "snapshots.json")]
+    return tuple(sorted((str(p), p.stat().st_mtime_ns, p.stat().st_size) for p in [*files, ROOT / "config" / "plan.yaml"]))
+
+
 def _read_json(name: str) -> dict:
     path = folder() / name
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -52,7 +58,7 @@ def _read_json(name: str) -> dict:
 
 def settings() -> dict:
     return {"week": EXAMPLE_WEEK, "sheet_link": "", "campaigns_from": "example", "read_at": "", "learn_from": "", "price_start": {},
-            "gp_target": None, "too_much_weeks": None,
+            "gp_target": None, "too_much_weeks": None, "rules": {}, "channels": {}, "one_shop": False,
             **_read_json("settings.json")}
 
 
@@ -118,6 +124,33 @@ def actions() -> list[dict]:
 
 def save_actions(new: list[dict]) -> None:
     _write(folder() / "actions.json", json.dumps({"actions": new}, indent=2, ensure_ascii=False))
+
+
+def decided(week: str) -> dict:
+    """What the user decided on the Overview page for a week: {item: the item as it was shown, with the choice}."""
+    return _read_json("decisions.json").get(week, {})
+
+
+def save_decided(week: str, new: dict) -> None:
+    _write(folder() / "decisions.json",
+           json.dumps({**_read_json("decisions.json"), week: new}, indent=2, ensure_ascii=False))
+
+
+def snapshots() -> dict:
+    """The stock at the start of each planned week: {week: {"stock": baht, "slow": baht, "items": [slow-moving items]}}."""
+    return _read_json("snapshots.json")
+
+
+def save_snapshot(week: str, now: dict) -> None:
+    """Keep this week's stock. Going back to an older week changes nothing: the stock table is today's."""
+    old = snapshots()
+    if is_example("lines") or old.get(week) == now or any(w > week for w in old):
+        return
+    _write(folder() / "snapshots.json", json.dumps({**old, week: now}, indent=2, ensure_ascii=False))
+
+
+def forget_snapshots() -> None:
+    (folder() / "snapshots.json").unlink(missing_ok=True)
 
 
 # --- Lines and plan history -------------------------------------------------
